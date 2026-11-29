@@ -2583,6 +2583,27 @@ final class ESheepCloudV2Tests: XCTestCase {
         XCTAssertEqual(retained.accountID, original.accountID)
         XCTAssertEqual(retained.commandEnvelopeData, Data("original".utf8))
         XCTAssertEqual(retained.lifecycle, .awaitingResult)
+
+        // An already-bound Apple account must also read the cloud. A matching
+        // cached farm alone cannot confirm freshness. A newer event is applied
+        // through the reducer; the other account's original intent is retained.
+        let store = ESheepCloudLocalStore(container: target)
+        let staleCloud = gateway(original.accountID, role: .administrator, events: [otherEvent])
+        do {
+            try await store.refreshInstalledFarm(farmID: farmID, generation: generation, gateway: staleCloud) {}
+            XCTFail("A different event at the cached cursor cannot confirm this farm")
+        } catch ESheepCloudCheckpointError.digestMismatch {}
+        XCTAssertEqual(try adapter.exportRows(farmID, ModelContext(target)), oldSheep)
+        let latest = try makeProfileNoteEvent(fixture: original, note: "云端新增", sequence: 2, previousNote: "原有档案")
+        let liveApple = gateway(original.accountID, role: .administrator, events: [tail, latest])
+        try await store.refreshInstalledFarm(farmID: farmID, generation: generation, gateway: liveApple) {}
+        try await store.refreshInstalledFarm(farmID: farmID, generation: generation, gateway: liveApple) {}
+        let fresh = ModelContext(target)
+        XCTAssertEqual(try fresh.fetch(FetchDescriptor<ESheepCloudFarmState>()).first?.lastAppliedEventSequence, 2)
+        let reads = await liveApple.pullCursors
+        XCTAssertEqual(reads, [0, 1])
+        XCTAssertEqual(try fresh.fetchCount(FetchDescriptor<SheepRecord>()), 1)
+        XCTAssertEqual(try fresh.fetch(FetchDescriptor<ESheepCloudPendingIntent>()).first?.lifecycle, .awaitingResult)
     }
 
     func testCheckpointPlusTailMatchesReplayAndDoesNotReapplyCoveredPrefix() async throws {

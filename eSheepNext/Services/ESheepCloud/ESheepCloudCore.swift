@@ -448,6 +448,61 @@ actor ESheepCloudLocalStore {
     }
 
     @discardableResult
+    /// Re-read the last applied event with the signed-in account before displaying
+    /// this local farm as current. Submit no commands during this read.
+    func refreshInstalledFarm(farmID: UUID, generation: Int, gateway: any ESheepCloudGateway,
+                              checkAccount: @Sendable () async throws -> Void) async throws {
+        let context = ModelContext(container)
+        guard let state = try activeFarmState(farmID: farmID, context: context),
+              state.farmGeneration == generation, state.activityState == .active, state.integrityState == .passed
+        else { throw ESheepCloudCheckpointError.incomplete }
+        var cursor = state.lastAppliedEventSequence
+        guard cursor >= 0 else { throw ESheepCloudCheckpointError.incomplete }
+        let boundary = cursor
+        let previousDigest: String?
+        if boundary > 0 {
+            let receipts = try context.fetch(FetchDescriptor<ESheepCloudEventReceipt>(predicate: #Predicate {
+                $0.farmID == farmID && $0.farmGeneration == generation && $0.eventSequence == boundary
+            }))
+            let anchors = try context.fetch(FetchDescriptor<ESheepCloudCheckpointState>(predicate: #Predicate {
+                $0.farmID == farmID && $0.farmGeneration == generation && $0.stateRawValue == "active" &&
+                    $0.boundaryEventSequence == boundary
+            }))
+            let digests = Set(receipts.map(\.eventDigest) + anchors.map(\.boundaryEventDigest))
+            guard digests.count == 1, let digest = digests.first else { throw ESheepCloudCheckpointError.incomplete }
+            previousDigest = digest
+        } else { previousDigest = nil }
+
+        var checkBoundary = previousDigest != nil
+        repeat {
+            try await checkAccount()
+            let page = try await gateway.pullInitialSyncEvents(farmID: farmID, farmGeneration: generation,
+                after: checkBoundary ? cursor - 1 : cursor, limit: 100)
+            try Task.checkCancellation()
+            try await checkAccount()
+            var events = page.events[...]
+            let includesBoundary = checkBoundary
+            if checkBoundary {
+                guard let event = events.popFirst(), event.farmID == farmID, event.farmGeneration == generation,
+                      event.eventSequence == boundary, event.eventDigest == previousDigest
+                else { throw ESheepCloudCheckpointError.digestMismatch }
+                try event.validateDigest()
+                checkBoundary = false
+            }
+            let end = events.last?.eventSequence ?? cursor
+            guard page.cloudHead >= end, page.cloudHead >= cursor,
+                  end == cursor + Int64(events.count), events.isEmpty || events.first?.eventSequence == cursor + 1,
+                  page.hasMore ? end > cursor || includesBoundary : end == page.cloudHead
+            else { throw ESheepCloudCheckpointError.incomplete }
+            if !events.isEmpty || !page.hasMore {
+                _ = try applyEventPage(.init(events: Array(events), cloudHead: page.cloudHead, hasMore: page.hasMore,
+                                             farmIdentity: page.farmIdentity), farmID: farmID, farmGeneration: generation)
+            }
+            if !page.hasMore { return }
+            cursor = end
+        } while true
+    }
+
     func applyEventPage(
         _ page: ESheepCloudEventPageV2,
         farmID: UUID,

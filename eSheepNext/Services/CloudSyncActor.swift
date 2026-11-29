@@ -142,6 +142,16 @@ final class CloudCollaborationStore {
     /// revoked account cannot keep seeing a stale verifier while a refresh is
     /// in flight.
     private var eSheepCloudInitialSyncAccessValidatedAccountIDs = Set<UUID>()
+    private var confirmedFarmVersions: [UUID: Set<UUID>] = [:]
+    private var checkingFarmVersions = Set<UUID>()
+
+    func farmVersionNotice(accountID: UUID, farmID: UUID) -> String? {
+        if confirmedFarmVersions[accountID]?.contains(farmID) == true { return nil }
+        return checkingFarmVersions.contains(accountID)
+            ? "正在核对云端牧场版本，当前显示本机资料。"
+            : "云端牧场版本尚未确认，当前显示本机保留的资料。"
+    }
+
     @ObservationIgnored private var photoDataLoadTasks: [UUID: Task<Data, any Error>] = [:]
 
     nonisolated static func prepareStartup(
@@ -603,6 +613,7 @@ final class CloudCollaborationStore {
     /// coordinator observes cancellation at a chunk/event checkpoint and
     /// persists `.paused`; no active farm rows are touched.
     func pauseESheepCloudInitialSyncSessions(accountID: UUID) async {
+        confirmedFarmVersions.removeValue(forKey: accountID)
         let context = ModelContext(modelContainer)
         let persistedFarmIDs = (try? context.fetch(
             FetchDescriptor<ESheepCloudInitialSyncSession>()
@@ -632,6 +643,7 @@ final class CloudCollaborationStore {
     /// discovery can resume only its own session. This intentionally affects
     /// receive tasks only, never active farm data or cloud authority.
     func pauseAllESheepCloudInitialSyncSessions() async {
+        confirmedFarmVersions.removeAll()
         let tasks = Array(eSheepCloudInitialSyncTasks.values)
         tasks.forEach { $0.cancel() }
         for task in tasks {
@@ -1007,10 +1019,15 @@ final class CloudCollaborationStore {
             return
         }
         eSheepCloudInitialSyncAccessValidatedAccountIDs.remove(accountID)
-        defer { eSheepCloudFarmDiscoveryAccountIDs.remove(accountID) }
+        confirmedFarmVersions.removeValue(forKey: accountID)
+        checkingFarmVersions.insert(accountID)
+        defer {
+            checkingFarmVersions.remove(accountID)
+            eSheepCloudFarmDiscoveryAccountIDs.remove(accountID)
+        }
         do {
             let accesses = try await eSheepCloudMembershipGateway.accessibleFarms()
-            guard accesses.allSatisfy({ $0.memberAccountID == accountID }) else {
+            guard activeESheepCloudAccountID() == accountID, accesses.allSatisfy({ $0.memberAccountID == accountID }) else {
                 throw ESheepCloudMembershipError.accountMismatch
             }
             try reconcileESheepCloudAccesses(accesses, accountID: accountID)
@@ -1028,30 +1045,32 @@ final class CloudCollaborationStore {
             // resume gate. An empty list is still authoritative and therefore
             // intentionally marks the account as validated.
             eSheepCloudInitialSyncAccessValidatedAccountIDs.insert(accountID)
-            for access in accesses where access.initialSyncReady {
-                if try isActiveESheepCloudFarm(
-                    farmID: access.farmID,
-                    farmGeneration: access.farmGeneration,
-                    accountID: accountID
-                ) {
-                    continue
-                }
-                try persistInitialSyncAdmission(
-                    farmID: access.farmID,
-                    farmGeneration: access.farmGeneration,
-                    accountID: accountID
-                )
+            let local = ESheepCloudLocalStore(container: modelContainer)
+            for access in accesses {
                 do {
-                    _ = try await receiveESheepCloudFarm(
-                        farmID: access.farmID,
-                        expectedFarmGeneration: access.farmGeneration,
-                        accountID: accountID
-                    )
+                    let active = try isActiveESheepCloudFarm(farmID: access.farmID,
+                        farmGeneration: access.farmGeneration, accountID: accountID)
+                    if !active {
+                        guard access.initialSyncReady else { continue }
+                        try persistInitialSyncAdmission(farmID: access.farmID,
+                            farmGeneration: access.farmGeneration, accountID: accountID)
+                        _ = try await receiveESheepCloudFarm(farmID: access.farmID,
+                            expectedFarmGeneration: access.farmGeneration, accountID: accountID)
+                    }
+                    guard let gateway = eSheepCloudGateway else { throw ESheepCloudRuntimeError.unavailable }
+                    try await local.refreshInstalledFarm(farmID: access.farmID, generation: access.farmGeneration,
+                        gateway: gateway) { @MainActor [weak self] in
+                            guard self?.activeESheepCloudAccountID() == accountID else {
+                                throw ESheepCloudInitialSyncError.accountMismatch
+                            }
+                        }
+                    guard activeESheepCloudAccountID() == accountID else { throw ESheepCloudInitialSyncError.accountMismatch }
+                    confirmedFarmVersions[accountID, default: []].insert(access.farmID)
+                    lastSuccessfulSyncAt = .now
                 } catch ESheepCloudInitialSyncError.existingFarmRequiresMigration {
-                    // Existing V1 business data must enter through the audited
-                    // migration path. Discovery is never allowed to overwrite it.
                     continue
-                }
+                } catch is CancellationError { throw CancellationError() }
+                catch { lastErrorMessage = "牧场资料未能与云端核对。\(error.localizedDescription)" }
             }
         } catch is CancellationError {
             return
