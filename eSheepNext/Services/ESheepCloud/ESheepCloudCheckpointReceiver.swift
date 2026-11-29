@@ -34,6 +34,7 @@ private actor ESheepCloudCheckpointReceiveCycles {
 
 actor ESheepCloudCheckpointReceiver {
     private let container: ModelContainer
+    private let installedProgress: @Sendable (ESheepCloudInstalledFarmProgress) async -> Void
     private let support: URL
     private let gateway: any ESheepCloudGateway
     private let transport: any ESheepCloudCheckpointGateway
@@ -41,11 +42,13 @@ actor ESheepCloudCheckpointReceiver {
 
     init(container: ModelContainer, support: URL, gateway: any ESheepCloudGateway,
          transport: any ESheepCloudCheckpointGateway,
+         installedProgress: @escaping @Sendable (ESheepCloudInstalledFarmProgress) async -> Void = { _ in },
          availableCapacity: @escaping @Sendable (URL) throws -> Int64? = { url in
              let values = try url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
              return values.volumeAvailableCapacityForImportantUsage ?? values.volumeAvailableCapacity.map(Int64.init)
          }) {
         self.container = container
+        self.installedProgress = installedProgress
         self.support = support
         self.gateway = gateway
         self.transport = transport
@@ -292,11 +295,16 @@ actor ESheepCloudCheckpointReceiver {
         let end = max(prefix.head, manifest.boundaryEventSequence)
         let startAtCheckpoint = sequence == manifest.boundaryEventSequence
         var chain = startAtCheckpoint ? manifest.receiptChainDigest : prefix.digest
+        let start = sequence
         repeat {
             try Task.checkCancellation()
-            let limit = Int(min(100, max(1, end - sequence)))
+            let verified = sequence - start, total = end - start
+            await installedProgress(.comparing(verified: verified, total: total, retry: 0))
+            let limit = Int(min(256, max(1, end - sequence)))
             let page = try await gateway.pullInitialSyncEvents(farmID: farmID, farmGeneration: generation,
-                                                               after: sequence, limit: limit) { _ in }
+                after: sequence, limit: limit, maximumRetries: 2) { attempt in
+                    await self.installedProgress(.comparing(verified: verified, total: total, retry: attempt))
+                }
             guard page.cloudHead >= end else { throw ESheepCloudCheckpointError.incomplete }
             if sequence == end { break }
             guard !page.events.isEmpty else { throw ESheepCloudCheckpointError.incomplete }
@@ -315,6 +323,7 @@ actor ESheepCloudCheckpointReceiver {
             throw ESheepCloudCheckpointError.digestMismatch
         }
 
+        await installedProgress(.confirmingMember)
         let admission = try await gateway.openInitialSync(farmID: farmID, farmGeneration: generation)
         try Task.checkCancellation()
         guard admission.memberAccountID == seed.memberAccountID, admission.membershipStatus == "active",
@@ -355,6 +364,7 @@ actor ESheepCloudCheckpointReceiver {
             $0.farmID == farmID && $0.farmGeneration == generation
         }))
         try context.save()
+        await installedProgress(.opening)
         return .init(snapshotID: prefix.checkpointID, farmGeneration: generation, appliedEventHead: prefix.head,
                      streamCount: streams, assetCount: assets, receivedByteCount: 0)
     }

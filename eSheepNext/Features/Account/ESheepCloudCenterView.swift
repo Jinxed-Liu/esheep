@@ -580,19 +580,18 @@ struct ESheepCloudInitialSyncProgressView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section {
-                    Text("登录已成功。牧场资料正在从 eSheep+ 云端接收，完成完整性检查后才会打开牧场。")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                if let progress = collaboration.installedFarmProgress[session.id] {
+                    installedFarmSection(progress)
+                } else {
+                    Section {
+                        Text("登录已成功。牧场资料正在从 eSheep+ 云端接收，完成完整性检查后才会打开牧场。")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    ESheepCloudPreparationSection(source: session, isRetrying: isRetrying, onRetry: retry)
                 }
-
-                ESheepCloudPreparationSection(
-                    source: session,
-                    isRetrying: isRetrying,
-                    onRetry: retry
-                )
             }
-            .navigationTitle("下载牧场资料")
+            .navigationTitle(collaboration.installedFarmProgress[session.id] == nil ? "下载牧场资料" : "打开已有牧场")
             .navigationBarTitleDisplayMode(.inline)
             .alert("牧场资料接收失败", isPresented: Binding(
                 get: { errorMessage != nil },
@@ -611,6 +610,38 @@ struct ESheepCloudInitialSyncProgressView: View {
             .onChange(of: scenePhase) { _, phase in
                 UIApplication.shared.isIdleTimerDisabled = phase == .active
             }
+        }
+    }
+
+    private func installedFarmSection(_ progress: ESheepCloudInstalledFarmProgress) -> some View {
+        Section {
+            switch progress {
+            case .membership:
+                ProgressView("正在确认当前账号的牧场权限")
+            case .checkpoint:
+                ProgressView("已确认牧场权限，正在读取云端检查点")
+            case let .comparing(verified, total, retry):
+                if total > 0 {
+                    ProgressView(value: Double(verified), total: Double(total)) {
+                        Text("已与云端核对 \(verified) / \(total) 条变更")
+                    }
+                } else {
+                    ProgressView("正在核对云端最新记录")
+                }
+                if retry > 0 {
+                    Text("本次读取中断，正在重试（\(retry) / 2）").font(.footnote)
+                }
+            case .confirmingMember:
+                ProgressView("云端记录已核对，正在确认成员权限")
+            case .opening:
+                Label("资料和权限均已核对，正在打开牧场", systemImage: "checkmark.circle.fill")
+            case let .stopped(message):
+                Label("本次核对已停止", systemImage: "exclamationmark.circle")
+                Text(message).font(.footnote)
+                Button("继续核对", action: retry).disabled(isRetrying)
+            }
+        } footer: {
+            Text("这台手机已有牧场资料。核对期间，原有档案和待传记录保留在本机。")
         }
     }
 

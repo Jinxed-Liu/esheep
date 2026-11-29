@@ -477,7 +477,7 @@ actor ESheepCloudLocalStore {
         repeat {
             try await checkAccount()
             let page = try await gateway.pullInitialSyncEvents(farmID: farmID, farmGeneration: generation,
-                after: checkBoundary ? cursor - 1 : cursor, limit: 100)
+                after: checkBoundary ? cursor - 1 : cursor, limit: 100, maximumRetries: 2)
             try Task.checkCancellation()
             try await checkAccount()
             var events = page.events[...]

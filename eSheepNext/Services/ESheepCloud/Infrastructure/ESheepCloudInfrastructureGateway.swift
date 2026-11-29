@@ -16,6 +16,20 @@ actor ESheepCloudInfrastructureGateway: ESheepCloudGateway, ESheepCloudAssetTran
         self.transferSession = transferSession
     }
 
+    // Existing installations verify the same member-scoped manifest without
+    // requesting temporary download links for chunks they already installed.
+    func checkpointManifest(farmID: UUID, farmGeneration: Int, checkpointID: UUID?) async throws -> ESheepCloudCheckpointManifest? {
+        struct Parameters: Encodable { let p_farm_id: UUID; let p_farm_generation: Int; let p_checkpoint_id: UUID? }
+        struct Response: Decodable { let manifest: ESheepCloudCheckpointManifest? }
+        let response: Response = try await client.rpc("esheep_cloud_checkpoint_manifest_v1",
+            params: Parameters(p_farm_id: farmID, p_farm_generation: farmGeneration, p_checkpoint_id: checkpointID)).execute().value
+        guard let manifest = response.manifest else { return nil }
+        try manifest.validate()
+        guard manifest.farmID == farmID, manifest.farmGeneration == farmGeneration,
+              checkpointID == nil || checkpointID == manifest.checkpointID else { throw ESheepCloudCheckpointError.foreignFarm }
+        return manifest
+    }
+
     func openCheckpoint(farmID: UUID, farmGeneration: Int, checkpointID: UUID?) async throws -> ESheepCloudCheckpointTicket {
         struct Request: Encodable { let farm_id: UUID; let farm_generation: Int; let checkpoint_id: UUID? }
         do {

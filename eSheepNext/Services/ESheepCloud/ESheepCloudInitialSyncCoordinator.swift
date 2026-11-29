@@ -110,6 +110,15 @@ enum ESheepCloudInitialSyncError: LocalizedError {
     }
 }
 
+enum ESheepCloudInstalledFarmProgress: Equatable, Sendable {
+    case membership
+    case checkpoint
+    case comparing(verified: Int64, total: Int64, retry: Int)
+    case confirmingMember
+    case opening
+    case stopped(String)
+}
+
 struct ESheepCloudInitialSyncReport: Sendable, Equatable {
     let snapshotID: UUID
     let farmGeneration: Int
@@ -129,16 +138,19 @@ actor ESheepCloudInitialSyncCoordinator {
     private let localStore: ESheepCloudInitialSyncLocalStore
     private let fileManager: FileManager
     private let applicationSupportURL: URL
+    private let installedProgress: @Sendable (ESheepCloudInstalledFarmProgress) async -> Void
 
     init(
         farmID: UUID,
         container: ModelContainer,
         gateway: any ESheepCloudGateway,
         fileManager: FileManager = .default,
-        applicationSupportURL: URL? = nil
+        applicationSupportURL: URL? = nil,
+        installedProgress: @escaping @Sendable (ESheepCloudInstalledFarmProgress) async -> Void = { _ in }
     ) {
         self.farmID = farmID
         self.checkpointContainer = container
+        self.installedProgress = installedProgress
         self.gateway = gateway
         self.fileManager = fileManager
         self.applicationSupportURL = applicationSupportURL ?? fileManager.urls(
@@ -179,6 +191,12 @@ actor ESheepCloudInitialSyncCoordinator {
         var sessionID: UUID?
         var verificationStoreTrusted = false
         do {
+            let id = farmID
+            let context = ModelContext(checkpointContainer)
+            let installed = try context.fetchCount(FetchDescriptor<FarmRecord>(predicate: #Predicate { $0.id == id })) > 0 &&
+                context.fetch(FetchDescriptor<FarmStorageProfile>(predicate: #Predicate { $0.farmID == id }))
+                    .contains { $0.mode == .eSheepCloud }
+            if installed { await installedProgress(.membership) }
             let ticket = try await gateway.openInitialSync(
                 farmID: farmID,
                 farmGeneration: expectedFarmGeneration
@@ -256,8 +274,16 @@ actor ESheepCloudInitialSyncCoordinator {
             if preferCheckpoint, let transport = gateway as? any ESheepCloudCheckpointGateway {
                 let checkpointTicket: ESheepCloudCheckpointTicket
                 do {
-                    checkpointTicket = try await transport.openCheckpoint(farmID: farmID,
-                        farmGeneration: manifest.farmGeneration, checkpointID: try resumableCheckpointID(accountID: seed.memberAccountID, generation: manifest.farmGeneration))
+                    let checkpointID = try resumableCheckpointID(accountID: seed.memberAccountID, generation: manifest.farmGeneration)
+                    if installed {
+                        await installedProgress(.checkpoint)
+                        let manifestOnly = try await transport.checkpointManifest(farmID: farmID,
+                            farmGeneration: manifest.farmGeneration, checkpointID: checkpointID)
+                        checkpointTicket = .init(manifest: manifestOnly, downloads: [])
+                    } else {
+                        checkpointTicket = try await transport.openCheckpoint(farmID: farmID,
+                            farmGeneration: manifest.farmGeneration, checkpointID: checkpointID)
+                    }
                 } catch ESheepCloudCheckpointError.unsupportedVersion {
                     // An explicitly unsupported format may use the legacy
                     // protocol. Integrity/authorization errors never do.
@@ -266,7 +292,7 @@ actor ESheepCloudInitialSyncCoordinator {
                 }
                 if checkpointTicket.manifest != nil {
                     return try await ESheepCloudCheckpointReceiver(container: checkpointContainer,
-                        support: applicationSupportURL, gateway: gateway, transport: transport)
+                        support: applicationSupportURL, gateway: gateway, transport: transport, installedProgress: installedProgress)
                         .receive(ticket: checkpointTicket, seed: seed)
                 }
             }
