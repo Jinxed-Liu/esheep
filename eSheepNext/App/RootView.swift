@@ -72,6 +72,13 @@ struct RootView: View {
                         farms: visibleFarms,
                         sharedFarmAdmissionStatus: nil
                     )
+                    .safeAreaInset(edge: .top, spacing: 0) {
+                        if let farm = visibleFarms.first(where: { $0.id == session.selectedFarmID }) ?? visibleFarms.first,
+                           storageProfiles.contains(where: { $0.farmID == farm.id && $0.mode == .eSheepCloud }),
+                           let notice = collaboration.farmVersionNotice(accountID: account.effectiveAccountID, farmID: farm.id) {
+                            Text(notice).font(.footnote).frame(maxWidth: .infinity).padding(6).background(.thinMaterial)
+                        }
+                    }
                 }
             } else {
                 WelcomeView(reauthenticationRequired: activeAccount != nil)

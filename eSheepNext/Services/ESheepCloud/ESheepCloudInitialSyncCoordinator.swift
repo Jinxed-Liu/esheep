@@ -1997,6 +1997,10 @@ class ESheepCloudProjectionTransaction {
             ))
         }
 
+        try bindMember(seed, context: context)
+    }
+
+    static func bindMember(_ seed: ESheepCloudFarmSeedV2, context: ModelContext) throws {
         let membershipID = "esheep-cloud:" + seed.id.uuidString.lowercased() +
             ":" + seed.memberAccountID.uuidString.lowercased()
         if let membership = try context.fetch(FetchDescriptor<FarmMembershipBinding>())

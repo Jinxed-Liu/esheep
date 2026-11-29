@@ -2495,6 +2495,117 @@ final class ESheepCloudV2Tests: XCTestCase {
         XCTAssertEqual(state.lastAppliedEventSequence, 0)
     }
 
+    func testSecondAccountReceivesVerifiedFarmWithoutReplacingOriginalData() async throws {
+        let original = try makeFixture()
+        let farmID = original.farmID, generation = original.generation, memberID = UUID()
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let profile = ESheepCloudFarmProfileV2(farmID: farmID, ownerAccountID: original.accountID,
+            name: "共享牧场", createdAt: .now, updatedAt: .now, locationDisplayName: nil, latitude: nil,
+            longitude: nil, coordinateReferenceSystem: "wgs84", addressSnapshot: nil, timeZoneIdentifier: "Asia/Shanghai",
+            locationSourceRawValue: nil, horizontalAccuracyMeters: nil, locationUpdatedAt: nil)
+        original.context.insert(FarmRecord(id: farmID, ownerAccountID: original.accountID, name: profile.name))
+        original.context.insert(SheepRecord(id: original.sharedSheepID, farmID: farmID, earTag: "S-1",
+            breed: "湖羊", sex: .ewe, penID: nil, enteredAt: .distantPast))
+        try original.context.save()
+        let cloud = try ESheepCloudCheckpointArchive.export(farmID: farmID, context: original.context, directory: root)
+        let chunks = try Dictionary(uniqueKeysWithValues: cloud.chunks.map { descriptor in
+            (descriptor.index, try Data(contentsOf: root.appending(path: String(format: "%05d.json.gz", descriptor.index))))
+        })
+        let zero = String(repeating: "0", count: 64)
+        let legacy = ESheepCloudSnapshotManifestV2(snapshotID: UUID(), farmID: farmID, farmGeneration: generation,
+            schemaVersion: ESheepCloudProtocolV2.schemaVersion, boundaryEventSequence: 0, eventHeadAtCreation: 0,
+            recordCounts: ["streams", "events", "assets"].map { .init(recordType: $0, count: 0) },
+            chunks: [], businessHistoryStartedAt: nil, businessHistoryEndedAt: nil,
+            relationshipDigest: zero, fieldVersionDigest: zero, farmProfileDigest: try ESheepCloudCanonicalCodec.digest(profile),
+            assets: [], totalDigest: zero, createdAt: .now)
+        let tail = try makeProfileNoteEvent(fixture: original, note: "原有档案")
+        let target = try AppSchema.makeContainer(name: UUID().uuidString, isStoredInMemoryOnly: true)
+        func gateway(_ id: UUID, role: FarmRole, events: [ESheepCloudEventEnvelopeV2],
+                     chunks input: [Int: Data] = [:], status: String = "active") -> InitialSyncGatewayStub {
+            .init(ticket: .init(manifest: legacy, farmProfile: profile, memberAccountID: id, memberRole: role,
+                                membershipStatus: status, expiresAt: .now.addingTimeInterval(900)),
+                  tailEvents: events, checkpointManifest: cloud, checkpointChunkDataByIndex: input)
+        }
+        func receive(_ gateway: InitialSyncGatewayStub, as id: UUID) async throws -> ESheepCloudInitialSyncReport {
+            try await ESheepCloudInitialSyncCoordinator(farmID: farmID, container: target, gateway: gateway,
+                applicationSupportURL: root).prepareNewInstallation(expectedFarmGeneration: generation, expectedAccountID: id)
+        }
+        _ = try await receive(gateway(original.accountID, role: .administrator, events: [tail], chunks: chunks),
+                              as: original.accountID)
+        let initial = ModelContext(target)
+        let admission = ESheepCloudInitialSyncSession(farmID: farmID, farmGeneration: generation, stagingGeneration: 1,
+                                                      stagingStoreRelativePath: "", accountID: memberID)
+        initial.insert(admission)
+        let queued = ESheepCloudPendingIntent(commandID: UUID(), farmID: farmID, farmGeneration: generation,
+            accountID: original.accountID, deviceID: UUID(), deviceSequence: 10, sourceRequestID: UUID(),
+            commandKind: "record.revoke", commandEnvelopeData: Data("original".utf8), commandDigest: zero,
+            affectedStreamsData: Data(), affectedFieldsData: Data(), prerequisiteCommandIDsData: Data(),
+            requiredAssetIDsData: Data(), lifecycle: .awaitingResult, createdAt: .now, occurredAt: .now)
+        initial.insert(queued)
+        try initial.save()
+        let adapter = try XCTUnwrap(ESheepCloudCheckpointRegistry.adapters.first { $0.name == "SheepRecord" })
+        let oldSheep = try adapter.exportRows(farmID, initial)
+        let otherEvent = try makeProfileNoteEvent(fixture: original, note: "不匹配")
+        do {
+            _ = try await receive(gateway(memberID, role: .worker, events: [otherEvent]), as: memberID)
+            XCTFail("An inconsistent server receipt chain must not admit the second account")
+        } catch ESheepCloudCheckpointError.digestMismatch {}
+        do {
+            _ = try await receive(gateway(original.accountID, role: .administrator, events: [tail]), as: memberID)
+            XCTFail("An authenticated ticket for another member must not admit this account")
+        } catch ESheepCloudInitialSyncError.accountMismatch {}
+        let unchanged = ModelContext(target)
+        XCTAssertEqual(try unchanged.fetchCount(FetchDescriptor<FarmMembershipBinding>()), 1)
+        XCTAssertEqual(try unchanged.fetchCount(FetchDescriptor<ESheepCloudInitialSyncSession>()), 2)
+        let online = gateway(memberID, role: .worker, events: [tail])
+        for _ in 0..<2 {
+            let result = try await receive(online, as: memberID)
+            XCTAssertEqual(result.appliedEventHead, 1)
+            XCTAssertEqual(result.receivedByteCount, 0)
+        }
+        let pulls = await online.pullCursors
+        XCTAssertEqual(pulls, [0, 0])
+        let after = ModelContext(target)
+        XCTAssertEqual(try adapter.exportRows(farmID, after), oldSheep)
+        XCTAssertEqual(try after.fetchCount(FetchDescriptor<FarmRecord>()), 1)
+        XCTAssertEqual(try after.fetchCount(FetchDescriptor<ESheepCloudInitialSyncSession>()), 1)
+        let anchors = try after.fetch(FetchDescriptor<ESheepCloudCheckpointState>())
+        XCTAssertEqual(anchors.map(\.accountID), [original.accountID])
+        let members = try after.fetch(FetchDescriptor<FarmMembershipBinding>())
+        XCTAssertEqual(members.count, 2)
+        XCTAssertEqual(members.first { $0.accountID == memberID }?.role, .worker)
+        XCTAssertEqual(members.first { $0.accountID == original.accountID }?.role, .administrator)
+        let intents = try after.fetch(FetchDescriptor<ESheepCloudPendingIntent>())
+        XCTAssertEqual(intents.count, 1)
+        let retained = try XCTUnwrap(intents.first)
+        XCTAssertEqual(retained.id, queued.id)
+        XCTAssertEqual(retained.accountID, original.accountID)
+        XCTAssertEqual(retained.commandEnvelopeData, Data("original".utf8))
+        XCTAssertEqual(retained.lifecycle, .awaitingResult)
+
+        // An already-bound Apple account must also read the cloud. A matching
+        // cached farm alone cannot confirm freshness. A newer event is applied
+        // through the reducer; the other account's original intent is retained.
+        let store = ESheepCloudLocalStore(container: target)
+        let staleCloud = gateway(original.accountID, role: .administrator, events: [otherEvent])
+        do {
+            try await store.refreshInstalledFarm(farmID: farmID, generation: generation, gateway: staleCloud) {}
+            XCTFail("A different event at the cached cursor cannot confirm this farm")
+        } catch ESheepCloudCheckpointError.digestMismatch {}
+        XCTAssertEqual(try adapter.exportRows(farmID, ModelContext(target)), oldSheep)
+        let latest = try makeProfileNoteEvent(fixture: original, note: "云端新增", sequence: 2, previousNote: "原有档案")
+        let liveApple = gateway(original.accountID, role: .administrator, events: [tail, latest])
+        try await store.refreshInstalledFarm(farmID: farmID, generation: generation, gateway: liveApple) {}
+        try await store.refreshInstalledFarm(farmID: farmID, generation: generation, gateway: liveApple) {}
+        let fresh = ModelContext(target)
+        XCTAssertEqual(try fresh.fetch(FetchDescriptor<ESheepCloudFarmState>()).first?.lastAppliedEventSequence, 2)
+        let reads = await liveApple.pullCursors
+        XCTAssertEqual(reads, [0, 1])
+        XCTAssertEqual(try fresh.fetchCount(FetchDescriptor<SheepRecord>()), 1)
+        XCTAssertEqual(try fresh.fetch(FetchDescriptor<ESheepCloudPendingIntent>()).first?.lifecycle, .awaitingResult)
+    }
+
     func testCheckpointPlusTailMatchesReplayAndDoesNotReapplyCoveredPrefix() async throws {
         let fixture = try makeFixture()
         fixture.context.insert(FarmRecord(id: fixture.farmID, ownerAccountID: fixture.accountID, name: "检查点增量"))
