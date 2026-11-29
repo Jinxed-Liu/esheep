@@ -61,8 +61,18 @@ actor ProductionBackendStatus {
         return result
     }
 
+    // PostgREST uses POST even for these three stable, member-authorized reads.
+    // Mutations still require a fresh selector response for every request.
+    static func mayReuseReadStatus(url: URL, method: String?) -> Bool {
+        if ["GET", "HEAD"].contains(method ?? "GET") { return true }
+        guard method == "POST" else { return false }
+        return ["/rest/v1/rpc/esheep_cloud_open_initial_sync_v2",
+                "/rest/v1/rpc/esheep_cloud_checkpoint_manifest_v1",
+                "/rest/v1/rpc/esheep_cloud_pull_events_v2"].contains(url.path)
+    }
+
     func authorize(_ url: URL, method: String?) async throws {
-        if ["GET", "HEAD"].contains(method ?? "GET"), lastState?.matches(url) == true,
+        if Self.mayReuseReadStatus(url: url, method: method), lastState?.matches(url) == true,
            Date().timeIntervalSince(lastChecked) < 15 { return }
         guard let state = await refresh(), state.matches(url) else {
             throw URLError(.notConnectedToInternet, userInfo: [

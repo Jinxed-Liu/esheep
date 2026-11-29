@@ -19,6 +19,16 @@ final class AccountLoginTransportTests: XCTestCase {
         XCTAssertFalse(ProductionBackend.maintenance.matches(URL(string: ProductionBackend.hostedOrigin)!))
     }
 
+    func testOnlyFarmReadRPCsReuseRecentlyConfirmedBackend() throws {
+        let origin = try XCTUnwrap(URL(string: ProductionBackend.miniOrigin))
+        for name in ["esheep_cloud_open_initial_sync_v2", "esheep_cloud_checkpoint_manifest_v1", "esheep_cloud_pull_events_v2"] {
+            XCTAssertTrue(ProductionBackendStatus.mayReuseReadStatus(url: origin.appending(path: "rest/v1/rpc/" + name), method: "POST"))
+        }
+        for path in ["functions/v1/esheep-cloud-v2-writes", "rest/v1/rpc/register_device", "auth/v1/token", "storage/v1/object/upload"] {
+            XCTAssertFalse(ProductionBackendStatus.mayReuseReadStatus(url: origin.appending(path: path), method: "POST"))
+        }
+    }
+
     func testHealthyGatewayCompletesAfterDirectTLSFailure() async throws {
         let route = try await AccountLoginRoute.firstAvailable { candidate in
             if candidate == .direct { throw URLError(.secureConnectionFailed) }

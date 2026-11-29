@@ -142,6 +142,7 @@ final class CloudCollaborationStore {
     /// revoked account cannot keep seeing a stale verifier while a refresh is
     /// in flight.
     private var eSheepCloudInitialSyncAccessValidatedAccountIDs = Set<UUID>()
+    private(set) var installedFarmProgress: [UUID: ESheepCloudInstalledFarmProgress] = [:]
     private var confirmedFarmVersions: [UUID: Set<UUID>] = [:]
     private var checkingFarmVersions = Set<UUID>()
 
@@ -482,11 +483,21 @@ final class CloudCollaborationStore {
             }
             return try await existing.value
         }
+        let context = ModelContext(modelContainer)
+        let admissions = try context.fetch(FetchDescriptor<ESheepCloudInitialSyncSession>(predicate: #Predicate {
+            $0.farmID == farmID && $0.accountID == scopedAccountID
+        }))
+        let sessionID = admissions.first {
+            $0.state != .active && (expectedFarmGeneration == nil || $0.farmGeneration == expectedFarmGeneration)
+        }?.id
         let task = Task<ESheepCloudInitialSyncReport, any Error> {
             let coordinator = ESheepCloudInitialSyncCoordinator(
                 farmID: farmID,
                 container: modelContainer,
-                gateway: eSheepCloudGateway
+                gateway: eSheepCloudGateway,
+                installedProgress: { @MainActor [weak self] progress in
+                    if let sessionID { self?.installedFarmProgress[sessionID] = progress }
+                }
             )
             return try await coordinator.prepareNewInstallation(
                 expectedFarmGeneration: expectedFarmGeneration,
@@ -499,7 +510,16 @@ final class CloudCollaborationStore {
             eSheepCloudInitialSyncTasks.removeValue(forKey: farmID)
             eSheepCloudInitialSyncTaskAccountIDsByFarmID.removeValue(forKey: farmID)
         }
-        let report = try await task.value
+        let report: ESheepCloudInitialSyncReport
+        do {
+            report = try await task.value
+        } catch {
+            if let sessionID, installedFarmProgress[sessionID] != nil {
+                installedFarmProgress[sessionID] = .stopped(error is CancellationError
+                    ? "接收已暂停，返回前台后可继续。" : error.localizedDescription)
+            }
+            throw error
+        }
         if let identityGateway = eSheepCloudMembershipGateway as? any ESheepCloudFarmIdentityGateway {
             let identity = try await identityGateway.farmIdentity(
                 farmID: farmID, generation: report.farmGeneration)
@@ -598,7 +618,6 @@ final class CloudCollaborationStore {
     /// is claimed, so a shared device can never resume another account's
     /// snapshot merely because a local session row exists.
     func resumeESheepCloudInitialSyncSessions(accountID: UUID) async {
-        eSheepCloudInitialSyncAccessValidatedAccountIDs.remove(accountID)
         await discoverAndReceiveESheepCloudFarms(accountID: accountID)
     }
 

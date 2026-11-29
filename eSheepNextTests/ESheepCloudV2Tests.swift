@@ -2527,9 +2527,9 @@ final class ESheepCloudV2Tests: XCTestCase {
                                 membershipStatus: status, expiresAt: .now.addingTimeInterval(900)),
                   tailEvents: events, checkpointManifest: cloud, checkpointChunkDataByIndex: input)
         }
-        func receive(_ gateway: InitialSyncGatewayStub, as id: UUID) async throws -> ESheepCloudInitialSyncReport {
+        func receive(_ gateway: InitialSyncGatewayStub, as id: UUID, progress: InstalledProgressRecorder? = nil) async throws -> ESheepCloudInitialSyncReport {
             try await ESheepCloudInitialSyncCoordinator(farmID: farmID, container: target, gateway: gateway,
-                applicationSupportURL: root).prepareNewInstallation(expectedFarmGeneration: generation, expectedAccountID: id)
+                applicationSupportURL: root, installedProgress: { await progress?.append($0) }).prepareNewInstallation(expectedFarmGeneration: generation, expectedAccountID: id)
         }
         _ = try await receive(gateway(original.accountID, role: .administrator, events: [tail], chunks: chunks),
                               as: original.accountID)
@@ -2560,10 +2560,16 @@ final class ESheepCloudV2Tests: XCTestCase {
         XCTAssertEqual(try unchanged.fetchCount(FetchDescriptor<ESheepCloudInitialSyncSession>()), 2)
         let online = gateway(memberID, role: .worker, events: [tail])
         for _ in 0..<2 {
-            let result = try await receive(online, as: memberID)
+            let progress = InstalledProgressRecorder()
+            let result = try await receive(online, as: memberID, progress: progress)
+            let recorded = await progress.values
+            XCTAssertEqual(recorded, [.membership, .checkpoint, .comparing(verified: 0, total: 1, retry: 0),
+                                      .confirmingMember, .opening])
             XCTAssertEqual(result.appliedEventHead, 1)
             XCTAssertEqual(result.receivedByteCount, 0)
         }
+        let signedOpens = await online.signedCheckpointOpens
+        XCTAssertEqual(signedOpens, 0)
         let pulls = await online.pullCursors
         XCTAssertEqual(pulls, [0, 0])
         let after = ModelContext(target)
@@ -3699,11 +3705,20 @@ actor InitialSyncGatewayStub: ESheepCloudGateway, ESheepCloudCheckpointGateway {
         self.checkpointChunkDataByIndex = checkpointChunkDataByIndex
     }
 
+    private(set) var signedCheckpointOpens = 0
+
+    func checkpointManifest(farmID: UUID, farmGeneration: Int, checkpointID: UUID?) async throws -> ESheepCloudCheckpointManifest? {
+        guard farmID == ticket.manifest.farmID, farmGeneration == ticket.manifest.farmGeneration,
+              checkpointID == nil || checkpointID == checkpointManifest?.checkpointID else { throw StubError.unexpectedCall }
+        return checkpointManifest
+    }
+
     func openCheckpoint(
         farmID: UUID,
         farmGeneration: Int,
         checkpointID: UUID?
     ) async throws -> ESheepCloudCheckpointTicket {
+        signedCheckpointOpens += 1
         guard farmID == ticket.manifest.farmID,
               farmGeneration == ticket.manifest.farmGeneration else {
             throw StubError.unexpectedCall
@@ -3815,4 +3830,9 @@ actor InitialSyncGatewayStub: ESheepCloudGateway, ESheepCloudCheckpointGateway {
     func fetchCloudStatus(farmID: UUID) async throws -> ESheepCloudStatusV2 {
         throw StubError.unexpectedCall
     }
+}
+
+private actor InstalledProgressRecorder {
+    private(set) var values: [ESheepCloudInstalledFarmProgress] = []
+    func append(_ value: ESheepCloudInstalledFarmProgress) { values.append(value) }
 }
