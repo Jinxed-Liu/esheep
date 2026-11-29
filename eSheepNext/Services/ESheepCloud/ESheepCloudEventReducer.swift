@@ -1649,7 +1649,7 @@ enum ESheepCloudEventReducer {
         })).first
     }
 
-    private static func receiptChainDigest(
+    static func receiptChainDigest(
         previous: String,
         eventDigest: String
     ) -> String {

@@ -97,6 +97,9 @@ actor ESheepCloudCheckpointReceiver {
                                     seed: ESheepCloudFarmSeedV2) async throws -> ESheepCloudInitialSyncReport {
         guard let manifest = initialTicket.manifest else { throw ESheepCloudCheckpointError.incomplete }
         try manifest.validate()
+        if let report = try await admitToVerifiedFarm(manifest: manifest, seed: seed) {
+            return report
+        }
         let requiredWorkingBytes = manifest.chunks.reduce(Int64(32 * 1024 * 1024)) {
             $0 + Int64($1.compressedBytes) + Int64($1.uncompressedBytes) * 3
         }
@@ -272,6 +275,127 @@ actor ESheepCloudCheckpointReceiver {
         }
     }
 
+    /// The projection belongs to the farm. The membership and its role belong
+    /// to the authenticated account. Never import over an existing projection.
+    private func admitToVerifiedFarm(manifest: ESheepCloudCheckpointManifest,
+                                     seed: ESheepCloudFarmSeedV2) async throws -> ESheepCloudInitialSyncReport? {
+        let farmID = seed.id, generation = manifest.farmGeneration
+        let initial = ModelContext(container)
+        guard try initial.fetchCount(FetchDescriptor<FarmRecord>(predicate: #Predicate { $0.id == farmID })) > 0
+        else { return nil }
+
+        let prefix = try verifiedInstallation(farmID: farmID, generation: generation,
+                                              ownerID: seed.ownerAccountID, context: initial)
+        // Join the local and server receipt chains at the same sequence. Read
+        // through the authenticated gateway even when both heads already match.
+        var sequence = min(prefix.head, manifest.boundaryEventSequence)
+        let end = max(prefix.head, manifest.boundaryEventSequence)
+        let startAtCheckpoint = sequence == manifest.boundaryEventSequence
+        var chain = startAtCheckpoint ? manifest.receiptChainDigest : prefix.digest
+        repeat {
+            try Task.checkCancellation()
+            let limit = Int(min(100, max(1, end - sequence)))
+            let page = try await gateway.pullInitialSyncEvents(farmID: farmID, farmGeneration: generation,
+                                                               after: sequence, limit: limit) { _ in }
+            guard page.cloudHead >= end else { throw ESheepCloudCheckpointError.incomplete }
+            if sequence == end { break }
+            guard !page.events.isEmpty else { throw ESheepCloudCheckpointError.incomplete }
+            for event in page.events {
+                guard event.farmID == farmID, event.farmGeneration == generation,
+                      event.eventSequence == sequence + 1, event.eventSequence <= page.cloudHead else {
+                    throw ESheepCloudCheckpointError.foreignFarm
+                }
+                try event.validateDigest()
+                sequence = event.eventSequence
+                chain = ESheepCloudEventReducer.receiptChainDigest(previous: chain, eventDigest: event.eventDigest)
+                if sequence == end { break }
+            }
+        } while sequence < end
+        guard chain == (startAtCheckpoint ? prefix.digest : manifest.receiptChainDigest) else {
+            throw ESheepCloudCheckpointError.digestMismatch
+        }
+
+        let admission = try await gateway.openInitialSync(farmID: farmID, farmGeneration: generation)
+        try Task.checkCancellation()
+        guard admission.memberAccountID == seed.memberAccountID, admission.membershipStatus == "active",
+              admission.farmProfile.farmID == farmID, admission.farmProfile.ownerAccountID == seed.ownerAccountID,
+              admission.manifest.farmID == farmID, admission.manifest.farmGeneration == generation,
+              admission.expiresAt > .now else { throw ESheepCloudInitialSyncError.accountMismatch }
+        let context = ModelContext(container)
+        context.autosaveEnabled = false
+        let current = try verifiedInstallation(farmID: farmID, generation: generation,
+                                              ownerID: seed.ownerAccountID, context: context)
+        guard current == prefix else { throw ESheepCloudCheckpointError.incomplete }
+        let memberID = admission.memberAccountID
+        let sessions = try context.fetch(FetchDescriptor<ESheepCloudInitialSyncSession>(predicate: #Predicate {
+            $0.farmID == farmID && $0.farmGeneration == generation && $0.accountID == memberID
+        }))
+        guard sessions.allSatisfy({ $0.state == .active || ESheepCloudCompletedCheckpointReceive.isEmptyAdmission($0) }),
+              try context.fetchCount(FetchDescriptor<FarmMembershipBinding>(predicate: #Predicate {
+                  $0.farmID == farmID && $0.accountID == memberID
+              })) <= 1,
+              let farm = try context.fetch(FetchDescriptor<FarmRecord>(predicate: #Predicate { $0.id == farmID })).first
+        else { throw ESheepCloudCheckpointError.incomplete }
+        let farmBindings = try context.fetch(FetchDescriptor<FarmRemoteBinding>(predicate: #Predicate { $0.farmID == farmID }))
+        guard let binding = farmBindings.first, farmBindings.count == 1 else { throw ESheepCloudCheckpointError.incomplete }
+        if binding.state == .accessRevoked {
+            binding.stateRawValue = FarmRemoteBindingState.active.rawValue
+            binding.updatedAt = .now
+        }
+        let currentSeed = ESheepCloudFarmSeedV2(profile: admission.farmProfile, memberAccountID: memberID,
+                                               memberRole: admission.memberRole, membershipStatus: admission.membershipStatus)
+        try ESheepCloudProjectionTransaction.bindMember(currentSeed, context: context)
+        farm.roleRawValue = admission.memberRole.rawValue
+        farm.membershipStatusRawValue = FarmMembershipStatus.active.rawValue
+        for row in sessions where ESheepCloudCompletedCheckpointReceive.isEmptyAdmission(row) { context.delete(row) }
+        let streams = try context.fetchCount(FetchDescriptor<ESheepCloudStreamState>(predicate: #Predicate {
+            $0.farmID == farmID && $0.farmGeneration == generation
+        }))
+        let assets = try context.fetchCount(FetchDescriptor<ESheepCloudAssetState>(predicate: #Predicate {
+            $0.farmID == farmID && $0.farmGeneration == generation
+        }))
+        try context.save()
+        return .init(snapshotID: prefix.checkpointID, farmGeneration: generation, appliedEventHead: prefix.head,
+                     streamCount: streams, assetCount: assets, receivedByteCount: 0)
+    }
+
+    private struct InstalledPrefix: Equatable {
+        let checkpointID: UUID
+        let head: Int64
+        let digest: String
+    }
+
+    private func verifiedInstallation(farmID: UUID, generation: Int, ownerID: UUID,
+                                      context: ModelContext) throws -> InstalledPrefix {
+        let anchors = try context.fetch(FetchDescriptor<ESheepCloudCheckpointState>(predicate: #Predicate {
+            $0.farmID == farmID && $0.farmGeneration == generation && $0.stateRawValue == "active"
+        }))
+        let states = try context.fetch(FetchDescriptor<ESheepCloudFarmState>(predicate: #Predicate { $0.farmID == farmID }))
+        let bindings = try context.fetch(FetchDescriptor<FarmRemoteBinding>(predicate: #Predicate { $0.farmID == farmID }))
+        let farms = try context.fetch(FetchDescriptor<FarmRecord>(predicate: #Predicate { $0.id == farmID }))
+        let profiles = try context.fetch(FetchDescriptor<FarmStorageProfile>(predicate: #Predicate { $0.farmID == farmID }))
+        guard profiles.count == 1, let profile = profiles.first, profile.mode == .eSheepCloud,
+              profile.transitionState == .idle, profile.authorityGeneration == generation,
+              anchors.count == 1, let anchor = anchors.first,
+              states.count == 1, let state = states.first, state.farmGeneration == generation,
+              state.activityState == .active, state.integrityState == .passed,
+              state.lastAppliedEventSequence == state.lastVerifiedEventSequence,
+              state.lastVerifiedEventSequence >= anchor.boundaryEventSequence,
+              farms.count == 1, farms.first?.ownerAccountID == ownerID,
+              bindings.count == 1, let binding = bindings.first, binding.ownerAccountID == ownerID,
+              binding.provider == .eSheepCloud, [.active, .accessRevoked].contains(binding.state),
+              binding.authorityGeneration == generation,
+              binding.remoteFarmID.flatMap(UUID.init(uuidString:)) == farmID,
+              try context.fetch(FetchDescriptor<ESheepCloudInitialSyncSession>(predicate: #Predicate {
+                  $0.farmID == farmID && $0.farmGeneration == generation
+              })).contains(where: {
+                  $0.accountID == anchor.accountID && $0.snapshotID == anchor.id && $0.state == .active &&
+                  $0.manifestDigest == anchor.manifestDigest && $0.activatedAt != nil &&
+                  $0.activationProjectionEventSequence == anchor.boundaryEventSequence
+              }) else { throw ESheepCloudCheckpointError.incomplete }
+        return InstalledPrefix(checkpointID: anchor.id, head: state.lastVerifiedEventSequence, digest: state.projectionDigest)
+    }
+
     private func requireEmptyFarm(_ farmID: UUID, context: ModelContext) throws {
         guard try context.fetchCount(FetchDescriptor<FarmRecord>(predicate: #Predicate { $0.id == farmID })) == 0,
               try context.fetchCount(FetchDescriptor<ESheepCloudPendingIntent>(predicate: #Predicate { $0.farmID == farmID })) == 0,
@@ -342,6 +466,13 @@ actor ESheepCloudCheckpointReceiver {
 /// Callers must validate current server membership before using this on startup
 /// or retry. No business rows, queued operations, or staging files are removed.
 enum ESheepCloudCompletedCheckpointReceive {
+    static func isEmptyAdmission(_ session: ESheepCloudInitialSyncSession) -> Bool {
+        session.state != .active && session.snapshotID == nil &&
+            session.manifestData == nil && session.manifestDigest.isEmpty &&
+            session.receivedByteCount == 0 && session.expectedByteCount == 0 &&
+            session.verifiedProjectionEventSequence == 0 && session.activationProjectionEventSequence == 0
+    }
+
     static func reconcile(farmID: UUID, generation: Int, accountID: UUID,
                           context: ModelContext) throws -> ESheepCloudInitialSyncReport? {
         let anchors = try context.fetch(FetchDescriptor<ESheepCloudCheckpointState>())
@@ -375,10 +506,7 @@ enum ESheepCloudCompletedCheckpointReceive {
         let assetCount = try context.fetchCount(FetchDescriptor<ESheepCloudAssetState>(predicate: #Predicate {
             $0.farmID == farmID && $0.farmGeneration == generation
         }))
-        for session in sessions where session.state != .active && session.snapshotID == nil &&
-            session.manifestData == nil && session.manifestDigest.isEmpty &&
-            session.receivedByteCount == 0 && session.expectedByteCount == 0 &&
-            session.verifiedProjectionEventSequence == 0 && session.activationProjectionEventSequence == 0 {
+        for session in sessions where isEmptyAdmission(session) {
             context.delete(session)
         }
         return ESheepCloudInitialSyncReport(snapshotID: anchor.id, farmGeneration: generation,

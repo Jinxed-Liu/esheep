@@ -126,10 +126,14 @@ actor ESheepCloudCheckpointBusinessHistory {
               state.integrityState == .passed, state.activityState == .active,
               state.lastAppliedEventSequence >= head else { return false }
         if head == 0 { return true }
+        // Admission authorizes this account. The verified checkpoint prefix
+        // belongs to the installation, even if a different member received it.
+        let hasMembership = try context.fetchCount(FetchDescriptor<FarmMembershipBinding>(predicate: #Predicate {
+            $0.farmID == farmID && $0.accountID == accountID && $0.statusRawValue == "active"
+        })) == 1
         let anchors = try context.fetch(FetchDescriptor<ESheepCloudCheckpointState>(predicate: #Predicate {
-            $0.farmID == farmID && $0.farmGeneration == generation &&
-                $0.accountID == accountID && $0.stateRawValue == "active"
-        }))
+            $0.farmID == farmID && $0.farmGeneration == generation && $0.stateRawValue == "active"
+        })).filter { $0.accountID == accountID || hasMembership }
         if anchors.contains(where: { $0.boundaryEventSequence == head &&
             $0.boundaryEventDigest == manifest.boundaryEventDigest && $0.receiptChainDigest == manifest.receiptChainDigest }) {
             return true
@@ -139,7 +143,7 @@ actor ESheepCloudCheckpointBusinessHistory {
         // the original checkpoint boundary need not have a local receipt.
         // Recognize only this exact manifest and its durable completed session.
         let sessions = try context.fetch(FetchDescriptor<ESheepCloudInitialSyncSession>(predicate: #Predicate {
-            $0.farmID == farmID && $0.farmGeneration == generation && $0.accountID == accountID
+            $0.farmID == farmID && $0.farmGeneration == generation
         }))
         if anchors.contains(where: { anchor in
             anchor.id == manifest.checkpointID && anchor.manifestDigest == manifestDigest &&
@@ -147,7 +151,7 @@ actor ESheepCloudCheckpointBusinessHistory {
                 state.lastVerifiedEventSequence >= anchor.boundaryEventSequence &&
                 state.lastAppliedEventSequence >= state.lastVerifiedEventSequence &&
                 sessions.contains(where: {
-                    $0.state == .active && $0.snapshotID == anchor.id && $0.activatedAt != nil &&
+                    $0.state == .active && $0.accountID == anchor.accountID && $0.snapshotID == anchor.id && $0.activatedAt != nil &&
                         $0.manifestDigest == manifestDigest && $0.boundaryEventSequence == head &&
                         $0.activationProjectionEventSequence == anchor.boundaryEventSequence
                 })
