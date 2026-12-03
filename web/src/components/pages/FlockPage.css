@@ -1,0 +1,46 @@
+.visually-hidden { position:absolute; width:1px; height:1px; clip-path:inset(50%); overflow:hidden; white-space:nowrap; }
+.flock-page .flock-filter-toggle, .flock-page .flock-table-toggle { display:none; }
+.flock-page .workspace-toolbar { justify-content:flex-start; flex-wrap:wrap; gap:12px 20px; }
+.flock-page .inline-search { margin-left:auto; }
+.flock-page .workspace-toolbar label { display:flex; align-items:center; gap:8px; }
+.flock-pagination { min-height:48px; padding-block:8px; }
+.flock-pagination span { margin-right:auto; }
+.flock-scroll-hint { margin:0; padding:0 18px 8px; color:var(--muted); font-size:12px; }
+.flock-table-region { max-height:65dvh; }
+.flock-table thead { position:sticky; top:0; z-index:3; }
+.flock-table :is(th, td):first-child { position:sticky; left:0; z-index:1; box-sizing:border-box; width:54px; min-width:54px; padding-inline:14px; background:#f7f9fc; }
+.flock-table :is(th, td):nth-child(2) { position:sticky; left:54px; z-index:1; background:#f7f9fc; }
+.flock-table tbody th { color:inherit; font-size:13px; letter-spacing:normal; }
+.flock-identity { display:flex; align-items:center; gap:8px; background:transparent; border:0; color:inherit; min-height:44px; font:inherit; padding:0; }
+.flock-page :is(button, input, select, .table-scroll):focus-visible { outline:2px solid #0b5fe9; outline-offset:2px; }
+.flock-batch-actions { background:#eaf2ff; }
+@media (max-width:600px) {
+  .flock-page .flock-filter-toggle, .flock-page .flock-table-toggle { display:inline-flex; }
+  .flock-filters:not(.is-open) { display:none; }
+  .flock-page .workspace-toolbar { flex-direction:row; align-items:center; padding:12px; gap:8px; }
+  .flock-page .workspace-toolbar > .segmented { width:100%; }
+  .flock-page .inline-search { flex:1; min-width:0; margin:0; }
+  .flock-page .inline-search input { min-width:0; width:100%; font-size:16px; }
+  .flock-page .workspace-toolbar > button { width:auto; min-height:40px; }
+  .flock-filters .workspace-toolbar { align-items:stretch; }
+  .flock-filters label { flex:1 1 100%; justify-content:space-between; }
+  .flock-filters .label-filter-content { position:static; box-shadow:none; }
+  .flock-pagination { font-size:12px; }
+  .flock-pagination > span { flex-basis:100%; }
+  .flock-scroll-hint { display:none; }
+  .flock-page:has(.full-table) .flock-scroll-hint { display:block; }
+  .flock-table-region { max-height:none; }
+  .compact-list .flock-table { min-width:0; table-layout:fixed; }
+  .compact-list thead { display:none; }
+  .compact-list tbody { display:block; }
+  .compact-list tr { display:grid; grid-template-columns:28px minmax(0,1fr) minmax(0,1fr); padding:12px; gap:6px 10px; border-bottom:1px solid var(--line); }
+  .compact-list .flock-table :is(th,td) { position:static; background:transparent; padding:0; border:0; white-space:normal; width:auto; min-width:0; }
+  .compact-list .flock-table tr > :first-child { grid-column:1; grid-row:1 / 4; align-self:center; }
+  .compact-list .flock-table tr > :nth-child(2) { grid-column:2 / 4; }
+  .compact-list .flock-table tr > :is(:nth-child(3),:nth-child(4),:nth-child(5),:nth-child(6),:nth-child(10)) { display:none; }
+  .compact-list .flock-table td[data-label]::before { content:attr(data-label) "："; color:var(--muted); }
+  .compact-list .flock-table td:nth-child(9) { grid-column:2 / 4; }
+  .compact-list .flock-table td[colspan] { grid-column:1 / -1; }
+  .flock-page .entity-content.with-detail { display:flex; flex-direction:column-reverse; }
+  .flock-page .entity-detail-pane { border-bottom:1px solid var(--line); }
+}

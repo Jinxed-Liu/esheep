@@ -1,3 +1,4 @@
+import { useRouteField } from "../../lib/useWorkspaceRoute.js";
 import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import { Barn } from "@phosphor-icons/react/Barn";
 import { CaretRight } from "@phosphor-icons/react/CaretRight";
@@ -17,9 +18,9 @@ const kindMeta = {
 };
 
 export function SearchPage({ searchIndex, onOpenResult }) {
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useRouteField("query", "");
   const [limit,setLimit]=useState(100);
-  const [kind, setKind] = useState("all");
+  const [kind, setKind] = useRouteField("kind", "all");
   const deferredQuery = useDeferredValue(query);
   const results = useMemo(() => {
     const needle = deferredQuery.trim().toLowerCase();
@@ -35,7 +36,7 @@ export function SearchPage({ searchIndex, onOpenResult }) {
       <section className="search-workspace">
         <label className="search-hero-field">
           <MagnifyingGlass size={26} />
-          <input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="输入耳号、圈舍名称或事件…" />
+          <input aria-label="搜索牧场记录" type="search" autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="输入耳号、圈舍名称或事件…" />
           {query ? <button type="button" onClick={() => setQuery("")}>清空</button> : null}
         </label>
         <div className="search-filter-row">

@@ -11,6 +11,9 @@ export function PageMotion({ route, children }) {
   useLayoutEffect(() => {
     const preference = window.matchMedia("(prefers-reduced-motion: reduce)");
     const page = host.current?.firstElementChild;
+    // This boundary commits after lazy page content is ready, including on reload.
+    const heading = page?.querySelector("h1");
+    if (heading) { heading.tabIndex = -1; heading.focus({ preventScroll: true }); }
     if (!page || preference.matches) return;
     const home = page.classList.contains("sky-home");
     let targets = [...page.querySelectorAll(home ? homeTargets : featureTargets)];

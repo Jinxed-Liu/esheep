@@ -1,3 +1,4 @@
+import { useRouteField } from "../../lib/useWorkspaceRoute.js";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Barn } from "@phosphor-icons/react/Barn";
 import { MagnifyingGlass } from "@phosphor-icons/react/MagnifyingGlass";
@@ -73,16 +74,14 @@ function PenActionDialog({ action, pen, initialDraft, workspace, onClose, onSubm
 }
 
 export default function PenManagementPage({ workspace, selectedID, initialScope = "all", resumeDraft, onSubmit, onShowSheep, onNavigate, onCreateRecord }) {
-  const [scope, setScope] = useState(initialScope);
-  const [search, setSearch] = useState("");
-  const [selection, setSelection] = useState(selectedID ?? null);
+  const [scope, setScope] = useRouteField("penScope", initialScope, "all");
+  const [search, setSearch] = useRouteField("query", "");
+  const [selection, setSelection] = useRouteField("selectedID", selectedID ?? null, null);
   const [action, setAction] = useState(null);
   const [notice, setNotice] = useState(null);
   const detail = useRef(null);
   const permissions = penPermissions(workspace);
   const timeZone = workspace.farm.timeZoneIdentifier || "Asia/Shanghai";
-  useEffect(() => { setScope(initialScope); }, [initialScope]);
-  useEffect(() => { if (selectedID) { setSelection(selectedID); setScope("all"); setSearch(""); } }, [selectedID]);
   const pens = useMemo(() => workspace.pens.map(pen => {
     const raw = workspace.models?.PenRecord?.find(p => sameID(p.id, pen.id));
     return { ...pen, ...(raw ? { name: raw.name, note: raw.note, isActive: raw.isActive } : {}),

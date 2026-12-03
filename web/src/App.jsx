@@ -11,7 +11,8 @@ import { InviteOnlyAccessScreen } from "./components/InviteOnlyAccessScreen.jsx"
 import { CloudAccessErrorScreen } from "./components/CloudAccessErrorScreen.jsx";
 import { LoginScreen } from "./components/LoginScreen.jsx";
 import { listDrafts, saveDraft, discardDraft } from "./lib/draftStore.js";
-import { submitWorkspaceDraft } from "./lib/workspaceSubmission.js";
+import { RouteContext, useWorkspaceRoute } from "./lib/useWorkspaceRoute.js";
+import { pageTitles, readRoute } from "./lib/routeState.js";
 import { isSupabaseConfigured } from "./lib/supabaseConfig.js";
 import { useEnvironmentPreferences, useFarmEnvironment } from "./lib/useFarmEnvironment.js";
 import { cloudAccessErrorMessage, loadWithTransientJWTClockRetry } from "./lib/cloudReadRecovery.js";
@@ -23,18 +24,16 @@ import {
 } from "./lib/workspaceDataSource.js";
 
 import { reportCloudReadProgress, subscribeCloudReadProgress } from "./lib/cloudReadProgress.js";
-import * as supabaseModule from "./lib/supabase.js";
+import * as cloudAuth from "./lib/cloudAuth.js";
 import {
   EntryPage, EventsPage, FeedingPage, FlockPage, InsightsPage,
   AlertsPage, CarePage, ProductionBatchesPage, SearchPage, SettingsPage, TMRPage,
   preloadPage,
 } from "./lib/pageModules.js";
 
-function loadSupabaseModule() {
-  // Cloud access is required on every entry. Static imports let the browser
-  // preload its dependencies alongside the app instead of discovering them
-  // only after React has mounted the authentication screen.
-  return Promise.resolve(supabaseModule);
+function loadSupabaseModule() { return import("./lib/supabase.js"); }
+async function submitWorkspaceDraft(options) {
+  return (await import("./lib/workspaceSubmission.js")).submitWorkspaceDraft(options);
 }
 
 const workspaceDataSource = new WorkspaceDataSource({
@@ -81,7 +80,9 @@ export function App() {
   useEffect(() => subscribeCloudReadProgress(setReadProgress), []);
   const [activePage, setActivePage] = useState("home");
   const [routeContext, setRouteContext] = useState({});
-  const [routeRequest, setRouteRequest] = useState({ page: "home", context: {} });
+  const navigation = useWorkspaceRoute();
+  const routeRequest = navigation.request;
+  const lastCommittedRoute = useRef(null);
   const [routeLoading, setRouteLoading] = useState(false);
   const [routeTransitionPending, startRouteTransition] = useTransition();
   // Cloud access is mandatory. Never render demo farm data while the real
@@ -125,14 +126,14 @@ export function App() {
     let watching = false;
     const lifecycle = createCloudAuthLifecycle({
       verifyUser: async () => {
-        const cloud = await loadSupabaseModule();
+        const cloud = cloudAuth;
         if (active && !watching) {
           stopWatching = cloud.watchAuth(lifecycle.observe);
           watching = true;
         }
         return cloud.getVerifiedUser();
       },
-      loadWorkspace: (farmID, options) => workspaceDataSource.loadOverview(farmID, { ...options, bypassCache: true }),
+      loadWorkspace: (farmID, options) => workspaceDataSource.loadOverview(farmID ?? readRoute(window.location.href).farmID, { ...options, bypassCache: true }),
       invalidate: () => workspaceDataSource.invalidate(),
       clearPrivateState: () => {
         setWorkspace(null);
@@ -144,11 +145,11 @@ export function App() {
         setRouteLoading(false);
         setActivePage("home");
         setRouteContext({});
-        setRouteRequest({ page: "home", context: {} });
         setAuthState({ loading: true, error: "", access: "checking", user: null });
       },
       onSignedOut: () => setAuthState({ loading: false, error: "", access: "signed-out", user: null }),
       onWorkspace: (cloudWorkspace, user) => {
+        navigation.bindFarm(cloudWorkspace.farm.id);
         setWorkspace(cloudWorkspace);
         setAuthState({ loading: false, error: "", access: "member", user });
       },
@@ -174,7 +175,7 @@ export function App() {
   }, []);
 
   const searchIndex = useMemo(() => {
-    if (!workspace) return [];
+    if (!workspace || activePage !== "search") return [];
     const sheep = (workspace.sheep ?? []).map((item) => ({
       kind: "sheep",
       id: item.id,
@@ -204,11 +205,11 @@ export function App() {
       ].join("\n").toLowerCase(),
     }));
     return sheep.concat(pens, events);
-  }, [workspace]);
-  const navigate = useCallback((page, context = {}) => {
+  }, [workspace, activePage]);
+  const navigate = useCallback((page, context) => {
     void preloadPage(page);
-    setRouteRequest({ page, context });
-  }, []);
+    navigation.navigate(page, context);
+  }, [navigation.navigate]);
 
   useEffect(() => {
     if (!workspace) return undefined;
@@ -218,10 +219,14 @@ export function App() {
         setActivePage(page);
         setRouteContext(context);
       });
-      window.scrollTo({ top: 0, behavior: "smooth" });
+      if (lastCommittedRoute.current !== routeRequest) {
+        if (!routeRequest.preserveScroll) window.scrollTo({ top: 0, behavior: "instant" });
+        lastCommittedRoute.current = routeRequest;
+      }
     };
     const requiredSections = workspaceSectionsForPage(page);
-    if (workspaceHasSections(workspace, requiredSections)) {
+    const changesFarm = routeRequest.farmID && routeRequest.farmID !== workspace.farm.id;
+    if (!changesFarm && workspaceHasSections(workspace, requiredSections)) {
       setRouteLoading(false);
       commitRoute();
       return undefined;
@@ -233,12 +238,13 @@ export function App() {
     setRouteLoading(true);
     void workspaceDataSource.loadForPage(
       page,
-      workspace.farm.id,
-      { currentWorkspace: workspace },
+      routeRequest.farmID ?? workspace.farm.id,
+      { currentWorkspace: changesFarm ? undefined : workspace },
     ).then((cloudWorkspace) => {
       if (!active || !lifecycle.current(token)) return;
+      navigation.bindFarm(cloudWorkspace.farm.id);
       setWorkspace(cloudWorkspace);
-      commitRoute();
+      if (!changesFarm || cloudWorkspace.farm.id === routeRequest.farmID) commitRoute();
     }).catch((error) => {
       if (!active || !lifecycle.current(token) || error?.name === "AbortError") return;
       const message = error.message || "页面数据装载失败。";
@@ -252,6 +258,9 @@ export function App() {
     };
   }, [routeRequest, showToast, workspace]);
 
+  useEffect(() => {
+    document.title = workspace ? `${pageTitles[activePage] ?? "牧场"} · ${workspace.farm.name} · eSheep+` : "eSheep+";
+  }, [activePage, workspace?.farm.name]);
   function selectSearchResult(result) {
     if (result.kind === "event") {
       navigate("events", { selectedID: result.id });
@@ -277,6 +286,7 @@ export function App() {
       });
       lifecycle.assertCurrent(token);
       setWorkspace(cloudWorkspace);
+      navigation.bindFarm(cloudWorkspace.farm.id, true);
       showToast(`已切换到 ${cloudWorkspace.farm.name}`);
     } catch (error) {
       if (!lifecycle.current(token) || error?.name === "AbortError") return;
@@ -291,7 +301,7 @@ export function App() {
     const lifecycle = authLifecycle.current;
     const token = lifecycle.beginChecking();
     try {
-      const cloud = await loadSupabaseModule();
+      const cloud = cloudAuth;
       lifecycle.assertCurrent(token);
       await cloud.signInWithPassword(email, password);
     } catch (error) {
@@ -308,7 +318,7 @@ export function App() {
     const lifecycle = authLifecycle.current;
     const token = lifecycle.beginChecking();
     try {
-      const cloud = await loadSupabaseModule();
+      const cloud = cloudAuth;
       lifecycle.assertCurrent(token);
       const result = await cloud.signUpWithPassword({ displayName, email, password });
       if (result.verificationRequired) {
@@ -355,7 +365,7 @@ export function App() {
     const token = lifecycle.token();
     setAuthState((current) => ({ ...current, loading: true, error: "" }));
     try {
-      const cloud = await loadSupabaseModule();
+      const cloud = cloudAuth;
       lifecycle.assertCurrent(token);
       await cloud.signInWithApple();
       lifecycle.assertCurrent(token);
@@ -374,9 +384,10 @@ export function App() {
     const lifecycle = authLifecycle.current;
     const token = lifecycle.beginChecking();
     try {
-      const cloud = await loadSupabaseModule();
+      const cloud = cloudAuth;
       lifecycle.assertCurrent(token);
       await cloud.signOut();
+      navigation.reset();
       if (lifecycle.current(token)) lifecycle.observe({ event: "SIGNED_OUT", session: null });
     } catch (error) {
       if (!lifecycle.current(token) || error?.name === "AbortError") return;
@@ -612,7 +623,7 @@ export function App() {
         onSignOut={handleSignOut}
       />
       <Suspense fallback={<div className="route-loading"><SpinnerGap size={26} className="spin" />正在打开工作区…</div>}>
-        <PageMotion route={activePage}>{content}</PageMotion>
+        <RouteContext.Provider value={{ context: routeContext, update: (key, value) => navigation.update(key, value, activePage) }}><PageMotion route={activePage}>{content}</PageMotion></RouteContext.Provider>
         {recordDialog.open ? <RecordDialog open requestedType={recordDialog.type} initialDraft={recordDialog.draft} initialValues={recordDialog.values} workspace={workspace} onClose={closeRecordDialog} onSave={persistRecord} /> : null}
       </Suspense>
       {routeLoading || routeTransitionPending ? <div className="route-progress" role="status" aria-label="正在载入页面数据" /> : null}

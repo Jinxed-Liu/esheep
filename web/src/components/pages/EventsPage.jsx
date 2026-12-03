@@ -1,5 +1,6 @@
+import { useRouteField } from "../../lib/useWorkspaceRoute.js";
 import { exportEventsCSV, matchingEvents, eventExportContract, eventExportFileName, downloadFile } from "../../lib/eventExport.js";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo } from "react";
 import { DownloadSimple } from "@phosphor-icons/react/DownloadSimple";
 import { MagnifyingGlass } from "@phosphor-icons/react/MagnifyingGlass";
 import { X } from "@phosphor-icons/react/X";
@@ -15,17 +16,14 @@ function eventFieldText(event) {
 
 export default function EventsPage({ workspace, selectedID, exportHint = false }) {
   const timeZone = workspace.farm?.timeZoneIdentifier || "Asia/Shanghai";
-  const [page,setPage]=useState(0);
-  const [type, setType] = useState("all");
-  const [query, setQuery] = useState("");
-  const [selection, setSelection] = useState(selectedID ?? null);
-  useEffect(() => {
-    if (selectedID) setSelection(selectedID);
-  }, [selectedID]);
-  const [start,setStart]=useState("");const [end,setEnd]=useState("");
-  useEffect(()=>setPage(0),[type,query,start,end]);
+  const [requestedPage,setPage]=useRouteField("listPage",0);
+  const [type, setType] = useRouteField("type","all");
+  const [query, setQuery] = useRouteField("query", "");
+  const [selection, setSelection] = useRouteField("selectedID", selectedID ?? null, null);
+  const [start,setStart]=useRouteField("start","");const [end,setEnd]=useRouteField("end","");
   const options={scope:type,start,end,query,timeZone};
   const rows = useMemo(()=>matchingEvents(workspace.events,options),[query,type,start,end,timeZone,workspace.events]);
+  const page = Math.min(requestedPage, Math.max(0, Math.ceil(rows.length / 100) - 1));
   const selectedEvent = workspace.events.find((event) => event.id === selection);
 
   function exportCSV() {
@@ -40,7 +38,7 @@ export default function EventsPage({ workspace, selectedID, exportHint = false }
         <div className="workspace-toolbar event-toolbar">
           <label>记录类型<select value={type} onChange={e=>setType(e.target.value)}>{eventExportContract.scopes.map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select></label>
           <label>开始日期<input type="date" value={start} onChange={e=>setStart(e.target.value)}/></label><label>结束日期<input type="date" value={end} onChange={e=>setEnd(e.target.value)}/></label>
-          <label className="inline-search"><MagnifyingGlass size={18} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索耳号、重量、原因、圈舍或备注" /></label>
+          <label className="inline-search"><MagnifyingGlass size={18} /><input aria-label="筛选事件" type="search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索耳号、重量、原因、圈舍或备注" /></label>
         </div>
         <div className={`entity-content ${selectedEvent ? "with-detail" : ""}`}>
           <div className="table-scroll"><table className="data-table selectable-table event-data-table"><thead><tr><th>发生时间</th><th>事件</th><th>对象</th><th>具体值</th><th>操作人</th><th>同步状态</th><th>修订</th></tr></thead><tbody>
