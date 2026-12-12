@@ -6,7 +6,7 @@ struct FarmWeatherHero: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let farm: FarmRecord
-    let syncSymbol: String
+    let syncSymbol: String?
     let syncAccessibilityLabel: LocalizedStringKey
     @Binding var isDetailPresented: Bool
 
@@ -161,6 +161,11 @@ struct FarmWeatherHero: View {
                 .font(.subheadline.weight(.medium))
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
+            if let syncSymbol {
+                Image(systemName: syncSymbol)
+                    .font(.caption.weight(.semibold))
+                    .accessibilityLabel(syncAccessibilityLabel)
+            }
             if farm.locationSnapshot != nil {
                 Image(systemName: "chevron.right")
                     .font(.caption.weight(.semibold))

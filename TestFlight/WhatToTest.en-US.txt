@@ -1,5 +1,3 @@
-The iPhone AI assistant now connects directly to your selected OpenAI or MiMo service. You can send a message without waiting for the Mac mini.
+When you open the app or return to it, the cloud check now appears in the save status at the bottom of Home. A small icon on the weather card disappears once the check finishes.
 
-Open the gauge at the bottom of the composer. Tap the OpenAI model name to choose a different model, then adjust reasoning with the six-stop slider. Stops that the selected model does not support are dimmed. Switching to MiMo should show its original Low, Medium, and High settings.
-
-Try a short arithmetic question, then attach a test image containing a number and ask the assistant to read it. If you report a problem, include the provider, model, slider setting, and error message. Please leave out API keys and private farm information.
+Please check that the cloud banner no longer covers the top of Home and that the page stays in place. Tap the save status at the bottom to view cloud details.

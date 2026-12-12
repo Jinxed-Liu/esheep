@@ -5,6 +5,7 @@ import SwiftUI
 struct FarmHomeView: View {
     @Environment(\.modelContext) private var modelContext
     @Environment(AppSession.self) private var session
+    @Environment(CloudCollaborationStore.self) private var collaboration
     @Environment(FarmNotificationService.self) private var notifications
     @Query private var storageProfiles: [FarmStorageProfile]
     @Query private var cloudFarmStates: [ESheepCloudFarmState]
@@ -61,6 +62,10 @@ struct FarmHomeView: View {
     private var canManageAlertRules: Bool { CapabilitySet(role: farm.role).allows(.manageCatalogs) }
     private var usesESheepCloudV2: Bool {
         storageProfiles.first(where: { $0.farmID == farm.id })?.mode == .eSheepCloud
+    }
+    private var cloudVersionNotice: String? {
+        guard usesESheepCloudV2 else { return nil }
+        return collaboration.farmVersionNotice(accountID: account.effectiveAccountID, farmID: farm.id)
     }
     private var activeCloudState: ESheepCloudFarmState? {
         cloudFarmStates
@@ -191,7 +196,7 @@ struct FarmHomeView: View {
     private var hero: some View {
         FarmWeatherHero(
             farm: farm,
-            syncSymbol: homeSyncSymbol,
+            syncSymbol: cloudVersionNotice == nil ? nil : homeSyncSymbol,
             syncAccessibilityLabel: homeSyncAccessibilityLabel,
             isDetailPresented: $isWeatherDetailPresented
         )
@@ -208,7 +213,7 @@ struct FarmHomeView: View {
             if cloudNeedsAttentionFromService {
                 return "exclamationmark.triangle.fill"
             }
-            return cloudIsSafelySaved
+            return cloudVersionNotice == nil && cloudIsSafelySaved
                 ? "checkmark.circle.fill"
                 : "arrow.triangle.2.circlepath"
         }
@@ -235,12 +240,13 @@ struct FarmHomeView: View {
             if cloudNeedsAttentionFromService {
                 return "部分内容尚未保存，请稍后再试"
             }
-            if cloudIsSafelySaved {
-                return "云端已确认"
+            if cloudWaitingCount > 0 {
+                return "本机已接收 · \(cloudWaitingCount) 项等待云端确认"
             }
-            return cloudWaitingCount > 0
-                ? "本机已接收 · \(cloudWaitingCount) 项等待云端确认"
-                : "正在检查牧场资料是否完整"
+            if let cloudVersionNotice {
+                return "\(cloudVersionNotice)"
+            }
+            return cloudIsSafelySaved ? "云端已确认" : "正在检查牧场资料是否完整"
         }
         if homeLoadedAt == nil {
             return homeLoadFailure == nil ? "正在读取保存状态" : "保存状态暂不可用"
