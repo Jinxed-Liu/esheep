@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>eSheep+ · 示例牧场</title><link rel="stylesheet" href="./demo.css">
+</head>
+<body>
+<header><div class="bound head"><span class="mark">eS</span><span>eSheep+ <small>开源预览</small></span><span class="tag">合成数据 · 只读</span></div></header>
+<main class="bound">
+<section class="hero"><p class="eyebrow">DEMO / 01</p><h1>示例牧场</h1><p>从耳号到称重记录，浏览一份虚构羊群档案。</p></section>
+<section class="metrics" aria-label="羊群概览"><div><span>在场羊只</span><strong id="total">6</strong><small>只</small></div><div><span>使用圈舍</span><strong id="pens">3</strong><small>舍</small></div><div><span>最近称重均值</span><strong id="avg">39.3</strong><small>公斤</small></div></section>
+<section class="panel"><div class="bar"><div><h2>羊群档案</h2><p>同一次模拟称重，按耳号或圈舍筛选。</p></div><label>搜索<input id="search" type="search" placeholder="耳号或圈舍" maxlength="30"></label></div>
+<p id="result" aria-live="polite"></p>
+<div class="table-wrap"><table><thead><tr><th scope="col">耳号</th><th scope="col">圈舍</th><th scope="col">性别</th><th scope="col">最近体重</th></tr></thead><tbody id="rows"></tbody></table></div>
+<noscript>开启 JavaScript 后可查看示例羊群。</noscript></section>
+<footer>所有耳号、圈舍和数据均为虚构。不需要注册，也不会连接官方云。</footer>
+</main><script src="./demo.js" defer></script>
+</body></html>

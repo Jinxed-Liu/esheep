@@ -1,0 +1,12 @@
+eSheep+
+Third-party notices
+
+ESMotion is bundled under Apache-2.0. Its license and upstream notices
+are preserved under Packages/ESMotion/LICENSE and Packages/ESMotion/NOTICE.
+ESMotion uses Lottie for iOS (Airbnb, Inc.), under Apache-2.0.
+
+The poster font files retain their own SIL Open Font License notices and
+copyright statements. See eSheepNext/Resources/PosterTypography/SOURCES.md
+and the corresponding *-OFL.txt files in that directory.
+
+Dependency licenses and attribution are not replaced by this notice.

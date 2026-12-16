@@ -1,0 +1,11 @@
+# Omit internal QA and release outputs from generated source archives.
+/design-qa-assets export-ignore
+/design-qa.md export-ignore
+/docs/design-assets export-ignore
+/outputs export-ignore
+/web/design-qa-assets export-ignore
+/web/design-qa.md export-ignore
+/web/DESIGN_SPEC.md export-ignore
+/web/design-reference.png export-ignore
+
+/design/ear-tags export-ignore

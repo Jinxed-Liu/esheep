@@ -19,7 +19,7 @@
     {
       "binding": "DB",
       "database_name": "esheep-next-identity-development",
-      "database_id": "792e9957-a9ce-44b6-886b-c7756348ca5f",
+      "database_id": "00000000-0000-0000-0000-000000000000",
       "migrations_dir": "migrations"
     }
   ],

@@ -5,8 +5,8 @@ import OSLog
 enum AccountLoginRoute: CaseIterable, Sendable {
     case direct, webGateway
 
-    static let projectHost = "rnqrvthbunrzqtprquqx.supabase.co"
-    private static let gatewayHost = "app.esheepplus.com"
+    static let projectHost = "hosted.example.invalid"
+    private static let gatewayHost = "app.example.invalid"
 
     static func isProductionProject(_ url: URL) -> Bool {
         url.scheme == "https" && url.host == projectHost && url.port == nil

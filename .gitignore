@@ -24,3 +24,6 @@ Config/ReleaseEnvironment.local.xcconfig
 # Python bytecode
 __pycache__/
 *.pyc
+
+# Build artifacts and release logs; do not ship in source releases.
+outputs/testflight-*/

@@ -3,8 +3,8 @@ import Foundation
 enum ProductionBackend: String, Decodable, Sendable {
     case hosted, maintenance, mini
 
-    static let hostedOrigin = "https://rnqrvthbunrzqtprquqx.supabase.co"
-    static let miniOrigin = "https://api.esheepplus.com"
+    static let hostedOrigin = "https://hosted.example.invalid"
+    static let miniOrigin = "https://api.example.invalid"
     static let selectionKey = "eSheepNext.productionBackend"
     static let changed = Notification.Name("eSheepNext.productionBackendChanged")
     static var selected: Self {
@@ -14,8 +14,8 @@ enum ProductionBackend: String, Decodable, Sendable {
     func matches(_ url: URL) -> Bool {
         guard url.scheme == "https", url.user == nil, url.password == nil, url.port == nil else { return false }
         switch self {
-        case .hosted: return url.host == "rnqrvthbunrzqtprquqx.supabase.co"
-        case .mini: return url.host == "api.esheepplus.com"
+        case .hosted: return url.host == "hosted.example.invalid"
+        case .mini: return url.host == "api.example.invalid"
         case .maintenance: return false
         }
     }
@@ -24,7 +24,7 @@ enum ProductionBackend: String, Decodable, Sendable {
 actor ProductionBackendStatus {
     static let shared = ProductionBackendStatus()
     private struct Payload: Decodable { let state: ProductionBackend }
-    static let endpoint = URL(string: "https://app.esheepplus.com/api/backend-status")!
+    static let endpoint = URL(string: "https://app.example.invalid/api/backend-status")!
 
     static func decode(_ bytes: Data, _ response: URLResponse) -> ProductionBackend? {
         guard let http = response as? HTTPURLResponse, http.statusCode == 200,

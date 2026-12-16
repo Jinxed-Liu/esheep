@@ -1,6 +1,6 @@
 # eSheep+ Web guidance
 
-For visual work, use the current approved reference `design-qa-assets/pasture-approved.png` and `DESIGN_SPEC.md`; inspect the rendered UI when appearance matters. The pasture direction uses two photographic production rows, restrained translucent panels, open operation rows, and a blue primary action. The older skyglass image is historical. Keep the exact App-exported `public/assets/esheepplus-icon.png`. Build UI in `src/`.
+For the community edition, use the original neutral assets in public/assets and the isolated synthetic demo. Official hosted product art and publishing configuration are not part of this branch. Build UI in src/.
 
 - Public branding is eSheep+ / eSheepPlus / esheepplus; `eSheepNext` is the development repository name. The five top-level destinations match the App: 首页 / 洞察 / 录入 / 投喂 / 搜索. Desktop has no sidebar; narrow screens use bottom navigation. Keep sheep and pens under Home, TMR under Feeding, health/reproduction, production batches, and event history in Records, and farm settings behind the account menu. Preserve the Codex assistant access.
 - Authenticated views use real `workspace` metrics and events. Keep preview fixtures and invented comparisons out of production. Show cloud projection and write status truthfully; a local draft is not a synced submission.
