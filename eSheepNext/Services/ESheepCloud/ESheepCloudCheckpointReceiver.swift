@@ -70,7 +70,7 @@ actor ESheepCloudCheckpointReceiver {
     }
 
     private func receiveChunk(_ descriptor: ESheepCloudCheckpointManifest.Chunk,
-                              ticket: ESheepCloudCheckpointTicket,
+                              links: CheckpointDownloadLinks,
                               manifest: ESheepCloudCheckpointManifest,
                               directory: URL) async throws -> Data {
         try Task.checkCancellation()
@@ -78,18 +78,22 @@ actor ESheepCloudCheckpointReceiver {
         if let cached = try? Data(contentsOf: file),
            cached.count == descriptor.compressedBytes,
            ESheepCloudCheckpointArchive.digest(cached) == descriptor.compressedSHA256 { return cached }
+        let link = await links.current(descriptor.index)
         let compressed: Data
         do {
-            compressed = try await transport.downloadCheckpointChunk(ticket.downloads[descriptor.index], descriptor: descriptor)
+            compressed = try await transport.downloadCheckpointChunk(link.download, descriptor: descriptor)
         } catch {
             guard case ESheepCloudInfrastructureError.transferFailed(let status) = error,
                   [400, 401, 403].contains(status) else { throw error }
-            let renewed = try await transport.openCheckpoint(farmID: manifest.farmID,
-                farmGeneration: manifest.farmGeneration, checkpointID: manifest.checkpointID)
-            guard renewed.manifest == manifest, renewed.downloads.count == manifest.chunks.count else {
-                throw ESheepCloudCheckpointError.incomplete
+            try Task.checkCancellation()
+            let replacement = try await links.renew(link) { [transport] in
+                let ticket = try await transport.openCheckpoint(farmID: manifest.farmID,
+                    farmGeneration: manifest.farmGeneration, checkpointID: manifest.checkpointID)
+                guard ticket.manifest == manifest else { throw ESheepCloudCheckpointError.incomplete }
+                return ticket.downloads
             }
-            compressed = try await transport.downloadCheckpointChunk(renewed.downloads[descriptor.index], descriptor: descriptor)
+            try Task.checkCancellation()
+            compressed = try await transport.downloadCheckpointChunk(replacement, descriptor: descriptor)
         }
         try Task.checkCancellation()
         try compressed.write(to: file, options: .atomic)
@@ -126,6 +130,7 @@ actor ESheepCloudCheckpointReceiver {
             var received = manifest.chunks.prefix(imported).reduce(0) { $0 + $1.compressedBytes }
             try progress(sessionID: sessionID, state: .receiving, received: Int64(received),
                          importedCount: imported, retryCount: 0)
+            let links = CheckpointDownloadLinks(initialTicket.downloads)
             try await withThrowingTaskGroup(of: (Int, Data).self) { group in
                 var nextDownload = imported
                 var nextImport = imported
@@ -135,7 +140,7 @@ actor ESheepCloudCheckpointReceiver {
                     let descriptor = manifest.chunks[nextDownload]
                     nextDownload += 1
                     group.addTask {
-                        let data = try await self.receiveChunk(descriptor, ticket: initialTicket,
+                        let data = try await self.receiveChunk(descriptor, links: links,
                             manifest: manifest, directory: directory)
                         return (descriptor.index, data)
                     }
@@ -146,7 +151,11 @@ actor ESheepCloudCheckpointReceiver {
                 while let (index, data) = try await group.next() {
                     ready[index] = data
                     received += data.count
-                    try progress(sessionID: sessionID, state: .receiving, received: Int64(received))
+                    // Ordered arrivals save bytes and verified index together below.
+                    // Keep byte progress visible while an earlier chunk is outstanding.
+                    if index != nextImport {
+                        try progress(sessionID: sessionID, state: .receiving, received: Int64(received))
+                    }
                     while let compressed = ready.removeValue(forKey: nextImport) {
                         try Task.checkCancellation()
                         // Start the next transfer while this chunk is imported.
@@ -522,5 +531,44 @@ enum ESheepCloudCompletedCheckpointReceive {
         return ESheepCloudInitialSyncReport(snapshotID: anchor.id, farmGeneration: generation,
             appliedEventHead: state.lastAppliedEventSequence, streamCount: streamCount,
             assetCount: assetCount, receivedByteCount: completed.receivedByteCount)
+    }
+}
+
+// One per verified receive cycle. A slow download can outlive multiple signed tickets.
+// Each failed chunk gets one retry, even when its old ticket fails after a renewal.
+actor CheckpointDownloadLinks {
+    typealias Download = ESheepCloudCheckpointTicket.Download
+    struct Link: Sendable {
+        let download: Download
+        let generation: Int
+    }
+    private var downloads: [Download]
+    private var generation = 0
+    private var renewal: Task<[Download], Error>?
+
+    init(_ downloads: [Download]) { self.downloads = downloads }
+
+    func current(_ index: Int) -> Link {
+        Link(download: downloads[index], generation: generation)
+    }
+
+    func renew(_ failed: Link, load: @escaping @Sendable () async throws -> [Download]) async throws -> Download {
+        let index = failed.download.index
+        guard downloads.indices.contains(index) else { throw ESheepCloudCheckpointError.incomplete }
+        guard failed.generation == generation else { return downloads[index] }
+        if let renewal { return try await renewal.value[index] }
+        let count = downloads.count
+        let operation = Task {
+            let next = try await load()
+            guard next.count == count, next.enumerated().allSatisfy({ $0.offset == $0.element.index }) else {
+                throw ESheepCloudCheckpointError.incomplete
+            }
+            return next
+        }
+        renewal = operation
+        defer { renewal = nil }
+        downloads = try await operation.value
+        generation += 1
+        return downloads[index]
     }
 }

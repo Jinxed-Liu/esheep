@@ -10,6 +10,7 @@ final class ESheepCloudBoundedDownload: NSObject, URLSessionDataDelegate, @unche
     private var cancelled = false
     // These properties are only accessed on the serial delegate queue.
     private var data = Data()
+    private var retryAfter: TimeInterval?
     private var failure: Error?
     private var continuation: CheckedContinuation<Data, Error>?
 
@@ -19,12 +20,46 @@ final class ESheepCloudBoundedDownload: NSObject, URLSessionDataDelegate, @unche
     }
 
     func receive(_ url: URL) async throws -> Data {
+        var attempt = self
+        for retry in 0...2 {
+            try Task.checkCancellation()
+            do {
+                let bytes = try await attempt.receiveOnce(url)
+                try Task.checkCancellation()
+                return bytes
+            } catch {
+                try Task.checkCancellation()
+                guard retry < 2, Self.transient(error), (attempt.retryAfter ?? 0) <= 10 else { throw error }
+                let delay = max(attempt.retryAfter ?? 0, retry == 0 ? 0.4 : 1.2)
+                try await Task.sleep(for: .seconds(delay))
+                let next = ESheepCloudBoundedDownload(expectedBytes: expectedBytes, session: session)
+                if attempt.data.count < expectedBytes { next.data = attempt.data }
+                attempt = next
+            }
+        }
+        throw ESheepCloudCheckpointError.incomplete
+    }
+
+    private static func transient(_ error: Error) -> Bool {
+        if case ESheepCloudInfrastructureError.transferFailed(let status) = error {
+            return [408, 429, 500, 502, 503, 504, 520, 522, 524].contains(status)
+        }
+        guard let error = error as? URLError else { return false }
+        return [.timedOut, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost,
+                .dnsLookupFailed, .notConnectedToInternet].contains(error.code)
+    }
+
+    private func receiveOnce(_ url: URL) async throws -> Data {
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 self.continuation = continuation
                 data.reserveCapacity(expectedBytes)
                 var request = URLRequest(url: url)
-                request.assumesHTTP3Capable = true
+                request.timeoutInterval = 25
+                request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+                if !data.isEmpty {
+                    request.setValue("bytes=\(data.count)-", forHTTPHeaderField: "Range")
+                }
                 let task = session.dataTask(with: request)
                 task.delegate = self
                 lock.lock()
@@ -46,12 +81,31 @@ final class ESheepCloudBoundedDownload: NSObject, URLSessionDataDelegate, @unche
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
                     didReceive response: URLResponse,
                     completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void) {
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-            failure = ESheepCloudInfrastructureError.transferFailed((response as? HTTPURLResponse)?.statusCode ?? 0)
+        guard let http = response as? HTTPURLResponse else {
+            failure = URLError(.badServerResponse)
             completionHandler(.cancel)
             return
         }
-        guard response.expectedContentLength <= Int64(expectedBytes) else {
+        switch http.statusCode {
+        case 200:
+            // A server can ignore Range and send a complete replacement.
+            data.removeAll(keepingCapacity: true)
+        case 206 where !data.isEmpty:
+            let range = "bytes \(data.count)-\(expectedBytes - 1)/\(expectedBytes)"
+            guard http.value(forHTTPHeaderField: "Content-Range") == range else {
+                failure = ESheepCloudCheckpointError.digestMismatch
+                completionHandler(.cancel)
+                return
+            }
+        default:
+            if let value = http.value(forHTTPHeaderField: "Retry-After") {
+                retryAfter = TimeInterval(value) ?? .infinity
+            }
+            failure = ESheepCloudInfrastructureError.transferFailed(http.statusCode)
+            completionHandler(.cancel)
+            return
+        }
+        guard response.expectedContentLength <= Int64(expectedBytes - data.count) else {
             failure = ESheepCloudCheckpointError.sizeLimit
             completionHandler(.cancel)
             return
@@ -72,7 +126,7 @@ final class ESheepCloudBoundedDownload: NSObject, URLSessionDataDelegate, @unche
         guard let continuation else { return }
         self.continuation = nil
         if let failure = failure ?? error { continuation.resume(throwing: failure) }
-        else if data.count != expectedBytes { continuation.resume(throwing: ESheepCloudCheckpointError.digestMismatch) }
+        else if data.count != expectedBytes { continuation.resume(throwing: URLError(.networkConnectionLost)) }
         else { continuation.resume(returning: data) }
     }
 }

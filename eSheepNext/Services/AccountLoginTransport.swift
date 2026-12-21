@@ -115,6 +115,36 @@ final class AccountLoginURLProtocol: URLProtocol, @unchecked Sendable {
     }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
 
+    // The SDK retries only GET/HEAD. These RPCs use POST but have no side effects.
+    // Event pagination already handles connection errors at its committed cursor.
+    static func loadRPC(_ request: URLRequest, status: ProductionBackendStatus,
+                        send: (URLRequest) async throws -> (Data, URLResponse)) async throws -> (Data, URLResponse) {
+        guard let url = request.url, request.httpMethod == "POST", request.httpBodyStream == nil,
+              ProductionBackend.mini.matches(url) || ProductionBackend.hosted.matches(url),
+              ProductionBackendStatus.mayReuseReadStatus(url: url, method: request.httpMethod) ||
+                url.path == "/functions/v1/esheep-cloud-checkpoints"
+        else { return try await send(request) }
+        // Ticket issuance also needs a fresh selector check on retry. It is
+        // deliberately excluded from the short-lived read reuse list.
+        let phase = ESheepCloudDiagnostics.Phase(url.path.hasPrefix("/functions/") ? "checkpoint-ticket" : "farm-read")
+        var attempts = 1
+        defer { phase.end(items: attempts) }
+        do {
+            let result = try await send(request)
+            guard let response = result.1 as? HTTPURLResponse, response.url == url,
+                  [502, 503, 504, 520, 522, 524].contains(response.statusCode),
+                  response.value(forHTTPHeaderField: "Retry-After") == nil else { return result }
+        } catch let error as URLError where url.lastPathComponent != "esheep_cloud_pull_events_v2" &&
+            [.networkConnectionLost, .timedOut, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed].contains(error.code) {
+            // Only the same request on the same authorized backend can be replayed.
+        }
+        try await Task.sleep(for: .milliseconds(400))
+        try await status.authorize(url, method: request.httpMethod)
+        try Task.checkCancellation()
+        attempts += 1
+        return try await send(request)
+    }
+
     override func startLoading() {
         operation = Task {
             do {
@@ -131,7 +161,9 @@ final class AccountLoginURLProtocol: URLProtocol, @unchecked Sendable {
                     outbound = request
                 }
                 try Task.checkCancellation()
-                let (data, response) = try await AccountLoginNetwork.session.data(for: outbound)
+                let (data, response) = try await Self.loadRPC(outbound, status: .shared) {
+                    try await AccountLoginNetwork.session.data(for: $0)
+                }
                 guard let http = response as? HTTPURLResponse, !(300..<400).contains(http.statusCode)
                 else { throw URLError(.badServerResponse) }
                 try Task.checkCancellation()

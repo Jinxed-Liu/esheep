@@ -729,9 +729,13 @@ final class InsightAssistantTests: XCTestCase {
     }
 
     func testRateAnalysisIntentRoutesNaturalLanguageToCompletePlan() throws {
+        // An unspecified period must not silently expand to all history.
+        XCTAssertNil(InsightRateAnalysisIntent.detect(
+            question: "大棚十二舍日增重多少", availablePenNames: ["一舍西", "大棚十二舍"]
+        ))
         let intent = try XCTUnwrap(
             InsightRateAnalysisIntent.detect(
-                question: "大棚十二舍日增重多少",
+                question: "大棚十二舍全部历史日增重多少",
                 availablePenNames: ["一舍西", "大棚十二舍"]
             )
         )

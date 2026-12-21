@@ -488,7 +488,8 @@ final class ProductionBatchLifecycleTests: XCTestCase {
         let creation = try XCTUnwrap(events.first { $0.id == batch.id && $0.title == "建立生产批次" })
         XCTAssertEqual(creation.occurredAt, batch.createdAt)
         XCTAssertEqual(creation.subject, "可恢复批次")
-        XCTAssertEqual(FarmEventExportScope.scope(for: creation), .batch)
+        XCTAssertEqual(FarmEventExportScope.scope(for: creation), .batchCreated)
+        XCTAssertTrue(FarmEventExportScope.batch.includes(creation))
         try fixture.service.deleteProductionBatch(batchID: batch.id, reason: "误删", in: fixture.farmContext, context: fixture.context)
         let deletion = try XCTUnwrap(try fixture.context.fetch(FetchDescriptor<TombstoneRecord>()).first {
             $0.entityID == batch.id
@@ -499,7 +500,8 @@ final class ProductionBatchLifecycleTests: XCTestCase {
         XCTAssertEqual(event.subject, "可恢复批次")
         XCTAssertTrue(event.canUndoBatchDeletion)
         XCTAssertTrue(events.contains { $0.id == batch.id && $0.title == "建立生产批次" })
-        XCTAssertEqual(FarmEventExportScope.scope(for: event), .batch)
+        XCTAssertEqual(FarmEventExportScope.scope(for: event), .batchDeleted)
+        XCTAssertTrue(FarmEventExportScope.batch.includes(event))
 
         let administrator = FarmContext(accountID: fixture.account.id, farmID: fixture.farm.id, role: .administrator)
         try fixture.service.restoreDeletedProductionBatch(deletionID: deletion.id, in: administrator, context: fixture.context)

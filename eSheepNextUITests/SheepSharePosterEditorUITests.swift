@@ -62,13 +62,24 @@ final class SheepSharePosterEditorUITests: XCTestCase {
         try changeSlider("照片缩放", position: 0.65, field: "photoZoom")
         let zoomed = try state()
         try changeSlider("照片内水平位置", position: 0.7, field: "photoX")
+        let horizontal = try state()
         try changeSlider("照片内垂直位置", position: 0.3, field: "photoY")
         capture("photo-crop")
-        tap("undo")
-        tap("undo")
-        assertCustomization(try state(), equals: zoomed)
-        tap("undo")
-        assertCustomization(try state(), equals: baseline)
+        // Confirm each individual edit was undone before the next tap.
+        let canvas = app.descendants(matching: .any)[prefix + "canvas"].firstMatch
+        for target in [horizontal, zoomed, baseline] {
+            let expected = try XCTUnwrap(target["customization"] as? NSDictionary)
+            tap("undo")
+            let restored = NSPredicate { object, _ in
+                guard let json = (object as? XCUIElement)?.value as? String,
+                      let state = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+                      let actual = state["customization"] as? NSDictionary else { return false }
+                return actual == expected
+            }
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: restored, object: canvas)],
+                                         timeout: 10), .completed)
+            assertCustomization(try state(), equals: target)
+        }
         try changeSlider("照片缩放", position: 0.75, field: "photoZoom")
         tapInspectorButton("reset")
         assertCustomization(try state(), equals: baseline)
@@ -274,8 +285,24 @@ final class SheepSharePosterEditorUITests: XCTestCase {
         // UIActivityViewController exposes application activities as collection cells.
         let save = app.cells["Save regression PNG"]
         XCTAssertTrue(save.waitForExistence(timeout: 15), app.debugDescription)
-        save.tap()
+        // Tap the activity icon. The cell centre can land below its actionable
+        // circle while the system sheet expands and lays out its title.
+        for _ in 0..<2 where save.exists {
+            save.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.28)).tap()
+            if save.waitForNonExistence(timeout: 4) { break }
+        }
+        XCTAssertFalse(save.exists)
         XCTAssertTrue(preview.waitForExistence(timeout: 15))
+        // The preview can be visible before the share activity has written
+        // and read back the file and SwiftUI has published its new AX value.
+        let completed = NSPredicate { element, _ in
+            guard let json = (element as? XCUIElement)?.value as? String,
+                  let evidence = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any]
+            else { return false }
+            return evidence["exportedPNG"] != nil || evidence["error"] != nil
+        }
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: completed, object: preview)],
+                                     timeout: 15), .completed)
         let saved = try jsonValue(preview)
         XCTAssertNil(saved["error"])
         let exported = try XCTUnwrap(Data(base64Encoded: try XCTUnwrap(saved["exportedPNG"] as? String)))
@@ -301,7 +328,7 @@ final class SheepSharePosterEditorUITests: XCTestCase {
         try changeSlider("字号", position: 0.4, field: "fontSize")
         try changeSlider("水平位置", position: 0.45, field: "x")
         try changeSlider("垂直位置", position: 0.3, field: "y")
-        try changeSlider("旋转", position: 0.55, field: "rotation")
+        try changeSlider("旋转", position: 0.7, field: "rotation")
         let beforeLayer = try state()
         tapInspectorButton("front")
         let front = try state()
@@ -393,7 +420,7 @@ final class SheepSharePosterEditorUITests: XCTestCase {
             XCTFail("Missing element: " + id); return
         }
         if current["selectedID"] as? String == id { return }
-        tap("elements")
+        tapInspectorButton("elements")
         let item = app.buttons[prefix + "select." + id]
         let indices = Dictionary(uniqueKeysWithValues: elements.enumerated().compactMap { index, element in
             (element["id"] as? String).map { (prefix + "select." + $0, index) }
@@ -422,7 +449,9 @@ final class SheepSharePosterEditorUITests: XCTestCase {
             let top = CGPoint(x: first.frame.midX, y: first.frame.midY + 8)
             let bottom = CGPoint(x: last.frame.midX, y: last.frame.midY - 8)
             let origin = app.coordinate(withNormalizedOffset: .zero)
-            let start = swipeDown ? top : bottom
+            // AX can include rows clipped outside the native menu. Start
+            // inside it so the gesture cannot scroll the inspector behind it.
+            let start = CGPoint(x: first.frame.midX, y: (top.y + bottom.y) / 2)
             let end = swipeDown ? bottom : top
             origin.withOffset(CGVector(dx: start.x - snapshot.frame.minX, dy: start.y - snapshot.frame.minY))
                 .press(forDuration: 0.05,
@@ -473,14 +502,16 @@ final class SheepSharePosterEditorUITests: XCTestCase {
         reveal(field, upwards: false)
         let selectedID = try XCTUnwrap(try state()["selectedID"] as? String)
         field.tap()
-        // A tap can place the cursor at the beginning. Use native selection,
-        // rather than assuming that repeated backspace deletes the old value.
-        field.press(forDuration: 1.1)
-        let selectAll = app.descendants(matching: .any)
-            .matching(NSPredicate(format: "label IN %@", ["全选", "Select All"])).firstMatch
-        XCTAssertTrue(selectAll.waitForExistence(timeout: 5), app.debugDescription)
-        selectAll.tap()
+        // Select the entire single-line paragraph without depending on
+        // the localized edit menu or the insertion point after the first tap.
+        field.tap(withNumberOfTaps: 3, numberOfTouches: 1)
         field.typeText(XCUIKeyboardKey.delete.rawValue)
+        // CJK segmentation can leave part of the short fixture caption selected
+        // as a word. Finish clearing from the trailing edge of the same line.
+        if let remainder = try element(selectedID)["text"] as? String, !remainder.isEmpty {
+            field.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5)).tap()
+            for _ in remainder { field.typeText(XCUIKeyboardKey.delete.rawValue) }
+        }
         // An empty UIKit field can report its placeholder as its AX value even
         // when hierarchy text omits that value. Wait for the actual bound text.
         let canvas = app.descendants(matching: .any)[prefix + "canvas"].firstMatch
@@ -494,7 +525,8 @@ final class SheepSharePosterEditorUITests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: cleared, object: canvas)],
                                      timeout: 5), .completed, app.debugDescription)
         XCTAssertEqual(try element(selectedID)["text"] as? String, "")
-        field.typeText(text)
+        // Wait for SwiftUI to apply each edit before injecting the next key.
+        for character in text { field.typeText(String(character)) }
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "value == %@", text), object: field)], timeout: 5), .completed,
             app.debugDescription)
