@@ -109,8 +109,7 @@ final class ReproductionAnalysisUITests: XCTestCase {
                 // navigation boundary. All mutations use the isolated fixture.
                 app.buttons["撤销记录"].tap()
                 XCTAssertTrue(app.buttons["恢复记录"].waitForExistence(timeout: 10))
-                let back = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
-                back.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)))
+                navigateBack(app)
                 XCTAssertTrue(app.navigationBars["繁殖依据与历史"].waitForExistence(timeout: 10))
                 let revoked = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND label CONTAINS %@", "孕检", "已撤销")).firstMatch
                 XCTAssertTrue(revoked.waitForExistence(timeout: 10))

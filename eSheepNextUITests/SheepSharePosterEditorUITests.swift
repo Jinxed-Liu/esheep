@@ -62,13 +62,24 @@ final class SheepSharePosterEditorUITests: XCTestCase {
         try changeSlider("照片缩放", position: 0.65, field: "photoZoom")
         let zoomed = try state()
         try changeSlider("照片内水平位置", position: 0.7, field: "photoX")
+        let horizontal = try state()
         try changeSlider("照片内垂直位置", position: 0.3, field: "photoY")
         capture("photo-crop")
-        tap("undo")
-        tap("undo")
-        assertCustomization(try state(), equals: zoomed)
-        tap("undo")
-        assertCustomization(try state(), equals: baseline)
+        // Confirm each individual edit was undone before the next tap.
+        let canvas = app.descendants(matching: .any)[prefix + "canvas"].firstMatch
+        for target in [horizontal, zoomed, baseline] {
+            let expected = try XCTUnwrap(target["customization"] as? NSDictionary)
+            tap("undo")
+            let restored = NSPredicate { object, _ in
+                guard let json = (object as? XCUIElement)?.value as? String,
+                      let state = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any],
+                      let actual = state["customization"] as? NSDictionary else { return false }
+                return actual == expected
+            }
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: restored, object: canvas)],
+                                         timeout: 10), .completed)
+            assertCustomization(try state(), equals: target)
+        }
         try changeSlider("照片缩放", position: 0.75, field: "photoZoom")
         tapInspectorButton("reset")
         assertCustomization(try state(), equals: baseline)
