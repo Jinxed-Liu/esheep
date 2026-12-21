@@ -35,7 +35,7 @@ struct eSheepNextApp: App {
                     Task { await old.auth.stopAutoRefresh(); await old.removeAllChannels() }
                 }
                 bootstrap.rebindBackend()
-                session.requestAuthenticationRefresh()
+                session.backendDidChange()
             }
             .environment(\.locale, preferences.language.locale)
             .task {

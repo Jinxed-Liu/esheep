@@ -1,5 +1,6 @@
 """Exercise the release boundary without Apple credentials or Xcode."""
 from pathlib import Path
+import hashlib
 import os
 import re
 import subprocess
@@ -33,13 +34,18 @@ class CloudReleasePreparationTests(unittest.TestCase):
             "CI_START_CONDITION": "manual",
             "CI_BUILD_NUMBER": "60",
             "CI_PRIMARY_REPOSITORY_PATH": str(self.root),
-            "ESHEEP_RELEASE_SUPABASE_URL": "https://rnqrvthbunrzqtprquqx.supabase.co",
-            "ESHEEP_RELEASE_SUPABASE_PUBLISHABLE_KEY": "sb_publishable_bePHSQqefqMacwUKZqH1VA_rcXU_CGw",
+            "ESHEEP_RELEASE_SUPABASE_URL": "https://mwkwgdnppmfnjnllgsah.supabase.co",
+            "ESHEEP_RELEASE_SUPABASE_PUBLISHABLE_KEY": "sb_publishable_release_fixture",
         }
+
+        self.script = self.root / "ci_pre_xcodebuild.sh"
+        source = (ROOT / "ci_scripts/ci_pre_xcodebuild.sh").read_text()
+        fixture = hashlib.sha256(b"sb_publishable_release_fixture").hexdigest()
+        self.script.write_text(re.sub(r"expected_key_sha256=[a-f0-9]{64}", "expected_key_sha256=" + fixture, source))
 
     def prepare(self, **overrides):
         return subprocess.run(
-            ["sh", str(ROOT / "ci_scripts/ci_pre_xcodebuild.sh")],
+            ["sh", str(self.script)],
             env={**self.environment, **overrides},
             capture_output=True,
             text=True,
@@ -55,13 +61,15 @@ class CloudReleasePreparationTests(unittest.TestCase):
                 self.assertGreaterEqual(len(numbers), 2)
                 self.assertEqual(set(numbers), {number})
                 content = self.config.read_text()
-                self.assertIn("https:$(XC_SLASH)$(XC_SLASH)rnqrvthbunrzqtprquqx.supabase.co", content)
-                self.assertIn("sb_publishable_bePHSQqefqMacwUKZqH1VA_rcXU_CGw", content)
+                self.assertIn("https:$(XC_SLASH)$(XC_SLASH)mwkwgdnppmfnjnllgsah.supabase.co", content)
+                self.assertIn("sb_publishable_release_fixture", content)
                 self.assertEqual(self.config.stat().st_mode & 0o777, 0o600)
-                self.assertNotIn("sb_publishable_bePHSQqefqMacwUKZqH1VA_rcXU_CGw", result.stdout + result.stderr)
+                self.assertNotIn("sb_publishable_release_fixture", result.stdout + result.stderr)
 
     def test_unapproved_runs_fail_before_writing_configuration(self):
         cases = (
+            {"ESHEEP_RELEASE_SUPABASE_URL": "https://rnqrvthbunrzqtprquqx.supabase.co"},
+            {"ESHEEP_RELEASE_SUPABASE_PUBLISHABLE_KEY": "sb_publishable_different_project"},
             {"CI_BRANCH": "codex/unapproved"},
             {"CI_START_CONDITION": "schedule"},
             {"CI_PULL_REQUEST_NUMBER": "5"},
@@ -70,7 +78,7 @@ class CloudReleasePreparationTests(unittest.TestCase):
             {"CI_BUILD_NUMBER": "0"},
             {"CI_BUILD_NUMBER": "60; echo unsafe"},
             {"ESHEEP_RELEASE_SUPABASE_PUBLISHABLE_KEY": "sb_secret_fixture"},
-            {"ESHEEP_RELEASE_SUPABASE_URL": "https://rnqrvthbunrzqtprquqx.supabase.co/other"},
+            {"ESHEEP_RELEASE_SUPABASE_URL": "https://mwkwgdnppmfnjnllgsah.supabase.co/other"},
         )
         for overrides in cases:
             with self.subTest(overrides=overrides):

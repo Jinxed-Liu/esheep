@@ -40,6 +40,14 @@ enum SecureAccountStore {
     private static let workerSessionMetadataKey = "worker-session-metadata"
     private static let supabaseSessionMetadataKey = "supabase-session-metadata"
 
+    static func metadataKey(for backend: ProductionBackend?) -> String {
+        backend == .hosted ? supabaseSessionMetadataKey + "." + ProductionBackend.hostedHost : supabaseSessionMetadataKey
+    }
+
+    private static var currentBackend: ProductionBackend? {
+        AppEnvironment.current == .production ? ProductionBackend.selected : nil
+    }
+
     static func saveAppleUserIdentifier(_ identifier: String) throws {
         try save(Data(identifier.utf8), account: appleUserKey)
     }
@@ -132,7 +140,7 @@ enum SecureAccountStore {
             "worker-access-token",
             "worker-refresh-token",
             workerSessionMetadataKey,
-            supabaseSessionMetadataKey,
+            metadataKey(for: currentBackend),
             appleUserKey,
         ] {
             try remove(account: account)
@@ -148,17 +156,17 @@ enum SecureAccountStore {
         return try? JSONDecoder().decode(StoredWorkerSession.self, from: stored)
     }
 
-    static func saveSupabaseSession(_ session: StoredSupabaseSession) throws {
-        try save(JSONEncoder().encode(session), account: supabaseSessionMetadataKey)
+    static func saveSupabaseSession(_ session: StoredSupabaseSession, backend: ProductionBackend?) throws {
+        try save(JSONEncoder().encode(session), account: metadataKey(for: backend))
     }
 
     static func supabaseSession() -> StoredSupabaseSession? {
-        guard let stored = try? data(account: supabaseSessionMetadataKey) else { return nil }
+        guard let stored = try? data(account: metadataKey(for: currentBackend)) else { return nil }
         return try? JSONDecoder().decode(StoredSupabaseSession.self, from: stored)
     }
 
-    static func removeSupabaseSession() throws {
-        try remove(account: supabaseSessionMetadataKey)
+    static func removeSupabaseSession(backend: ProductionBackend?) throws {
+        try remove(account: metadataKey(for: backend))
     }
 
     static func hasPersistedSession(for accountID: UUID) -> Bool {
@@ -169,7 +177,7 @@ enum SecureAccountStore {
         if let session = supabaseSession(), session.canResumeOffline() {
             return session.accountID
         }
-        guard let session = workerSession(),
+        guard currentBackend != .hosted, let session = workerSession(),
               (try? data(account: "worker-refresh-token")) != nil else { return nil }
         return session.accountID
     }
