@@ -22,6 +22,23 @@ struct ESheepCloudLocalCycleSnapshot: Sendable {
     let pendingAssetCount: Int
     let failedAssetCount: Int
 
+    // An empty page already confirmed both the cursor and the farm identity.
+    // Only coalesce the immediate duplicate read in a quiet, healthy cycle.
+    func needsFinalPull(since first: Self, pulled: Int, submitted: Int, queried: Int,
+                        elapsed: Duration, forced: Bool) -> Bool {
+        forced || elapsed >= .seconds(2) || pulled != 0 || submitted != 0 || queried != 0 ||
+            farmGeneration != first.farmGeneration || lastAppliedEventSequence != first.lastAppliedEventSequence ||
+            !first.isCaughtUpAndIdle || !isCaughtUpAndIdle
+    }
+
+    private var isCaughtUpAndIdle: Bool {
+        activityState == .active && integrityState == .passed && cloudHead == lastAppliedEventSequence &&
+            pendingCount == 0 && rejectedCount == 0 && attentionCount == 0 &&
+            failedAssetCount == 0 && pendingAssetCount == 0 &&
+            readyCommands.isEmpty && commandsAwaitingStatus.isEmpty &&
+            readyAttentionResolutions.isEmpty && attentionResolutionsAwaitingStatus.isEmpty
+    }
+
     init(
         farmGeneration: Int,
         lastAppliedEventSequence: Int64,
@@ -1448,10 +1465,12 @@ actor ESheepCloudCore {
                 throw ESheepCloudCoreError.farmGenerationChanged
             }
 
+            let firstSnapshot = snapshot
             var pulled = try await pullUntilCaughtUp(
                 generation: snapshot.farmGeneration,
                 after: snapshot.lastAppliedEventSequence
             )
+            let firstPullFinished = ContinuousClock.now
             // The new status field is also the server-fix capability gate.
             // Read back old IDs before creating replacement signed envelopes.
             if status.deviceSequenceFloor != nil {
@@ -1653,10 +1672,16 @@ actor ESheepCloudCore {
                 accountID: accountID,
                 commandLimit: maxCommands
             )
-            pulled += try await pullUntilCaughtUp(
-                generation: snapshot.farmGeneration,
-                after: snapshot.lastAppliedEventSequence
-            )
+            try Task.checkCancellation()
+            if snapshot.needsFinalPull(since: firstSnapshot, pulled: pulled, submitted: submitted,
+                                       queried: queried, elapsed: firstPullFinished.duration(to: .now),
+                                       forced: forceRetry || wakePending || assetTransferError != nil ||
+                                           status.cloudHead != snapshot.lastAppliedEventSequence) {
+                pulled += try await pullUntilCaughtUp(
+                    generation: snapshot.farmGeneration,
+                    after: snapshot.lastAppliedEventSequence
+                )
+            }
             let finished = try await localStore.finishCycle(
                 farmID: farmID,
                 accountID: accountID
@@ -1712,12 +1737,16 @@ actor ESheepCloudCore {
         var count = 0
         while true {
             try Task.checkCancellation()
-            let page = try await gateway.pullEvents(
+            // Retry only this read at the last applied cursor. Never repeat the
+            // surrounding sync cycle, which may also submit queued commands.
+            let page = try await gateway.pullInitialSyncEvents(
                 farmID: farmID,
                 farmGeneration: generation,
                 after: after,
-                limit: 500
+                limit: 500,
+                maximumRetries: 2
             )
+            try Task.checkCancellation()
             guard page.cloudHead >= after else {
                 throw ESheepCloudProjectionError.streamDigestMismatch
             }

@@ -2,6 +2,21 @@ import XCTest
 
 final class ReproductionAnalysisUITests: XCTestCase {
     @MainActor
+    private func navigateBack(_ app: XCUIApplication) {
+        // The iOS 17 navigation stack exposes its parent as a native back button.
+        if #available(iOS 18, *) {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
+            start.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)))
+        } else {
+            let back = app.navigationBars.buttons.matching(NSPredicate(format: "label IN %@",
+                ["繁殖依据与历史", "产羔详情", "事件记录", "返回", "Back"])).firstMatch
+            XCTAssertTrue(back.waitForExistence(timeout: 5))
+            XCTAssertTrue(back.isHittable)
+            back.tap()
+        }
+    }
+
+    @MainActor
     private func launch() -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
@@ -52,8 +67,7 @@ final class ReproductionAnalysisUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["产羔详情"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "QA-001")).firstMatch.exists)
         screenshot(app, name: "reproduction-lambing-record-detail")
-        let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
-        start.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)))
+        navigateBack(app)
         XCTAssertTrue(app.navigationBars["繁殖依据与历史"].waitForExistence(timeout: 10))
     }
 
@@ -105,8 +119,7 @@ final class ReproductionAnalysisUITests: XCTestCase {
                 XCTAssertTrue(app.buttons["修正记录"].waitForExistence(timeout: 10))
             }
             screenshot(app, name: "reproduction-evidence-" + kind)
-            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
-            start.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)))
+            navigateBack(app)
             XCTAssertTrue(app.navigationBars["繁殖依据与历史"].waitForExistence(timeout: 10), kind)
         }
     }
@@ -139,8 +152,7 @@ final class ReproductionAnalysisUITests: XCTestCase {
         screenshot(app, name: "history-lambing-filter-and-original-ear-tag")
 
         func back() {
-            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.01, dy: 0.5))
-            start.press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5)))
+            navigateBack(app)
         }
         for index in 0..<3 {
             let openedAt = Date()
