@@ -16,6 +16,10 @@ insert into auth.users (id, aud, role, email, email_confirmed_at)
 select id, 'authenticated', 'authenticated', id || '@example.invalid', now()
 from photo_fixtures cross join lateral (values (owner_id), (worker_id)) u(id);
 
+-- Give only the synthetic owners permission to provision their farms.
+insert into public.entitlements (owner_user_id, state, valid_until)
+select owner_id, 'active', now() + interval '1 day' from photo_fixtures;
+
 insert into public.farm_registry (farm_id, owner_user_id, provider, status, authority_generation)
 select farm_id, owner_id, 'esheep_cloud', 'active', 1 from photo_fixtures;
 insert into public.farm_members (farm_id, user_id, app_account_id, role, status)
