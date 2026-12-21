@@ -245,6 +245,12 @@ final class AppSession {
         }
     }
 
+    func backendDidChange() {
+        persistedLocalSessionAccountID = SecureAccountStore.persistedSessionAccountID()
+        authenticationIdentityRevision += 1
+        requestAuthenticationRefresh()
+    }
+
     func requestAuthenticationRefresh() {
         accountAccessStatus = .checking
         authenticationRevision += 1

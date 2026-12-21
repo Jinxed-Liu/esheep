@@ -170,11 +170,12 @@ enum SupabaseAccountConfiguration {
         }
         return validatedCredentials(
             rawURL: Bundle.main.object(forInfoDictionaryKey: "SUPABASE_URL") as? String,
-            rawKey: Bundle.main.object(forInfoDictionaryKey: "SUPABASE_PUBLISHABLE_KEY") as? String
+            rawKey: Bundle.main.object(forInfoDictionaryKey: "SUPABASE_PUBLISHABLE_KEY") as? String,
+            requireProductionHost: AppEnvironment.current == .production
         )
     }
 
-    static func validatedCredentials(rawURL: String?, rawKey: String?) -> Credentials? {
+    static func validatedCredentials(rawURL: String?, rawKey: String?, requireProductionHost: Bool = false) -> Credentials? {
         guard let rawURL,
               let rawKey else {
             return nil
@@ -189,6 +190,9 @@ enum SupabaseAccountConfiguration {
               !host.isEmpty,
               let url = components.url,
               publishableKey.hasPrefix("sb_publishable_") else {
+            return nil
+        }
+        if requireProductionHost && url.absoluteString != ProductionBackend.hostedOrigin {
             return nil
         }
         return Credentials(url: url, publishableKey: publishableKey)
@@ -344,7 +348,11 @@ actor SupabaseAccountIdentityClient: AccountIdentityClient {
     nonisolated let provider = AccountIdentityProvider.supabase
     nonisolated let supabase: SupabaseClient
 
+    private let backend: ProductionBackend?
+
     init(credentials: SupabaseAccountConfiguration.Credentials) {
+        backend = AppEnvironment.current == .production
+            ? (ProductionBackend.mini.matches(credentials.url) ? .mini : .hosted) : nil
         let storage = KeychainLocalStorage(
             service: "com.sheepfarm.esheepnext.supabase",
             accessGroup: nil
@@ -360,7 +368,7 @@ actor SupabaseAccountIdentityClient: AccountIdentityClient {
         let options = SupabaseClientOptions(
             auth: .init(
                 storage: storage,
-                storageKey: ProductionBackend.mini.matches(credentials.url) ? "eSheepNext.supabase.session.mini" : "eSheepNext.supabase.session",
+                storageKey: ProductionBackend.sessionKey(for: credentials.url),
                 flowType: .pkce,
                 autoRefreshToken: true,
                 emitLocalSessionAsInitialSession: true
@@ -435,7 +443,7 @@ actor SupabaseAccountIdentityClient: AccountIdentityClient {
     }
 
     func signOut() async throws -> WorkerSignOutResult {
-        defer { try? SecureAccountStore.removeSupabaseSession() }
+        defer { try? SecureAccountStore.removeSupabaseSession(backend: backend) }
         do {
             try await supabase.auth.signOut(scope: Self.signOutScope)
             return WorkerSignOutResult(serverSessionRevoked: true, warningMessage: nil)
@@ -575,12 +583,13 @@ actor SupabaseAccountIdentityClient: AccountIdentityClient {
 
     private func workerSession(from session: Session) async throws -> WorkerSessionResponse {
         let profile = try await profile(userID: session.user.id)
+        if let backend, backend != ProductionBackend.selected { throw CancellationError() }
         try SecureAccountStore.saveSupabaseSession(
             StoredSupabaseSession(
                 accountID: profile.appAccountID,
                 authUserID: session.user.id,
                 lastVerifiedAt: .now
-            )
+            ), backend: backend
         )
         return WorkerSessionResponse(
             accessToken: session.accessToken,

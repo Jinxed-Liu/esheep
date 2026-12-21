@@ -22,14 +22,15 @@ esac
 url="${ESHEEP_RELEASE_SUPABASE_URL:?Missing Release Supabase URL}"
 key="${ESHEEP_RELEASE_SUPABASE_PUBLISHABLE_KEY:?Missing Release publishable key}"
 case "$url" in
-  https://rnqrvthbunrzqtprquqx.supabase.co) ;;
+  https://mwkwgdnppmfnjnllgsah.supabase.co) ;;
   *) echo 'Invalid Release Supabase URL.' >&2; exit 1 ;;
 esac
 host="${url#https://}"
 case "$host" in
   ''|*/*|*[!A-Za-z0-9.-]*) echo 'Invalid Release Supabase host.' >&2; exit 1 ;;
 esac
-if [ "$key" != "sb_publishable_bePHSQqefqMacwUKZqH1VA_rcXU_CGw" ]; then
+expected_key_sha256=fff5675a24e72824edf457b0fc1d1c187076b2c00468a3b8bd6d92462af58c23
+if [ "$(printf '%s' "$key" | shasum -a 256 | awk '{print $1}')" != "$expected_key_sha256" ]; then
   echo "Release key does not match the hosted project." >&2
   exit 1
 fi

@@ -1,3 +1,1 @@
-When you open the app or return to it, the cloud check now appears in the save status at the bottom of Home. A small icon on the weather card disappears once the check finishes.
-
-Please check that the cloud banner no longer covers the top of Home and that the page stays in place. Tap the save status at the bottom to view cloud details.
+This build prepares for the cloud migration. After updating, check your farm and pending entries. Keep drafts during maintenance and check that each entry appears once after service resumes. If prompted, sign in with the same account. Avoid re-entering records or uninstalling the app.
