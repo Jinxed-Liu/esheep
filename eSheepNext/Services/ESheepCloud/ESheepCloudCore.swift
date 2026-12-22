@@ -1457,19 +1457,23 @@ actor ESheepCloudCore {
             commandLimit: maxCommands, forceRetry: forceRetry
         )
         await viewState.update(from: snapshot)
+        var step = ESheepCloudDiagnostics.SyncStep.identity
         do {
             let identity = try await deviceIdentity.identity()
+            step = .status
             let status = try await gateway.fetchCloudStatus(farmID: farmID)
             try await localStore.applyCloudStatus(status, accountID: accountID)
             guard status.farmGeneration == snapshot.farmGeneration else {
                 throw ESheepCloudCoreError.farmGenerationChanged
             }
 
+            step = .initialPull
             let firstSnapshot = snapshot
             var pulled = try await pullUntilCaughtUp(
                 generation: snapshot.farmGeneration,
                 after: snapshot.lastAppliedEventSequence
             )
+            step = .reconciliation
             let firstPullFinished = ContinuousClock.now
             // The new status field is also the server-fix capability gate.
             // Read back old IDs before creating replacement signed envelopes.
@@ -1525,6 +1529,7 @@ actor ESheepCloudCore {
                 }
                 queried = statusIDs.count
                 if !statuses.isEmpty {
+                    step = .receipt
                     try await localStore.recordCommandResults(
                         statuses,
                         farmID: farmID,
@@ -1552,6 +1557,7 @@ actor ESheepCloudCore {
                 accountID: accountID,
                 commandLimit: maxCommands
             )
+            step = .attention
             var submitted = 0
             for unsignedResolution in snapshot.readyAttentionResolutions {
                 guard unsignedResolution.deviceID == identity.deviceID else {
@@ -1606,6 +1612,7 @@ actor ESheepCloudCore {
             let businessBudget = max(2, min(25, maxCommands))
             var submittedBusiness = 0
             while !snapshot.readyCommands.isEmpty, submittedBusiness < businessBudget {
+                step = .preflight
                 guard snapshot.readyCommands.count <= businessBudget - submittedBusiness else { break }
                 guard snapshot.readyCommands.allSatisfy({ $0.deviceID == identity.deviceID }) else {
                     throw ESheepCloudCoreError.deviceIdentityChanged
@@ -1627,12 +1634,15 @@ actor ESheepCloudCore {
                     ready.removeAll { known[$0.commandID] != nil }
                     if ready.isEmpty { break }
                 }
+                step = .signing
                 let commands = try await sign(ready)
                 let ids = commands.map { $0.command.commandID }
                 try await localStore.markSending(commandIDs: ids)
                 let results: [UUID: ESheepCloudCommandResultV2]
                 do {
+                    step = .submit
                     results = try await gateway.submitCommands(commands)
+                    step = .receipt
                     guard Set(results.keys).isSubset(of: Set(ids)) else {
                         throw ESheepCloudContractError.malformedPayload
                     }
@@ -1673,6 +1683,7 @@ actor ESheepCloudCore {
                 commandLimit: maxCommands
             )
             try Task.checkCancellation()
+            step = .finalPull
             if snapshot.needsFinalPull(since: firstSnapshot, pulled: pulled, submitted: submitted,
                                        queried: queried, elapsed: firstPullFinished.duration(to: .now),
                                        forced: forceRetry || wakePending || assetTransferError != nil ||
@@ -1682,6 +1693,7 @@ actor ESheepCloudCore {
                     after: snapshot.lastAppliedEventSequence
                 )
             }
+            step = .finish
             let finished = try await localStore.finishCycle(
                 farmID: farmID,
                 accountID: accountID
@@ -1690,9 +1702,11 @@ actor ESheepCloudCore {
                finished.integrityState == .passed,
                forceRetry || (businessHistoryRetryAfter.map({ $0 <= .now }) ?? true),
                let transport = gateway as? any ESheepCloudCheckpointGateway {
+                step = .history
                 let history = try await checkpointBusinessHistory.restore(farmID: farmID,
                     accountID: accountID, generation: snapshot.farmGeneration,
                     gateway: gateway, transport: transport)
+                step = .lifecycle
                 if history.verified { try await localStore.reconcileLifecyclePurposes(farmID: farmID) }
                 restoredBusinessHistory = history.verified
                 businessHistoryRetryAfter = history.verified ? nil : Date.now.addingTimeInterval(900)
@@ -1715,6 +1729,7 @@ actor ESheepCloudCore {
                 queried: queried
             )
         } catch {
+            ESheepCloudDiagnostics.recordSyncFailure(error, step: step)
             let latest = (try? await localStore.finishCycle(
                 farmID: farmID,
                 accountID: accountID

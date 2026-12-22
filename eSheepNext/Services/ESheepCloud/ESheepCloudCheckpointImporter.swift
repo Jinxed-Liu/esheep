@@ -8,6 +8,8 @@ actor ESheepCloudCheckpointImporter {
     private let container: ModelContainer
     private let manifest: ESheepCloudCheckpointManifest
     private let accountID: UUID
+    private let adapters = ESheepCloudCheckpointRegistry.adapters
+    private lazy var adaptersByName = Dictionary(uniqueKeysWithValues: adapters.map { ($0.name, $0) })
 
     init(manifest: ESheepCloudCheckpointManifest, accountID: UUID, storeURL: URL) throws {
         try manifest.validate()
@@ -45,10 +47,9 @@ actor ESheepCloudCheckpointImporter {
         guard state.stateRawValue == "importing", index == state.importedChunkCount else {
             throw ESheepCloudCheckpointError.incomplete
         }
-        let adapters = Dictionary(uniqueKeysWithValues: ESheepCloudCheckpointRegistry.adapters.map { ($0.name, $0) })
         do {
             for row in records {
-                guard let adapter = adapters[row.model] else { throw ESheepCloudCheckpointError.malformedRecord }
+                guard let adapter = adaptersByName[row.model] else { throw ESheepCloudCheckpointError.malformedRecord }
                 try adapter.insertRow(row, manifest.farmID, context)
             }
             state.importedChunkCount += 1
@@ -75,7 +76,7 @@ actor ESheepCloudCheckpointImporter {
         }
         var hasher = SHA256()
         var counts: [String: Int] = [:]
-        for adapter in ESheepCloudCheckpointRegistry.adapters where adapter.disposition == .transfer {
+        for adapter in adapters where adapter.disposition == .transfer {
             let rows = try adapter.exportRows(manifest.farmID, context)
             var ids = Set<ESheepCloudCheckpointJSONKey>()
             for row in rows {
@@ -146,7 +147,7 @@ actor ESheepCloudCheckpointImporter {
     }
 
     func records(model: String) throws -> [ESheepCloudCheckpointRecord] {
-        guard let adapter = ESheepCloudCheckpointRegistry.adapters.first(where: { $0.name == model }),
+        guard let adapter = adaptersByName[model],
               adapter.disposition == .transfer else { throw ESheepCloudCheckpointError.malformedRecord }
         return try adapter.exportRows(manifest.farmID, ModelContext(container))
     }

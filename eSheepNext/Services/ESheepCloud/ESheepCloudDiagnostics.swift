@@ -5,6 +5,20 @@ import OSLog
 /// sheep tags, credentials, or signed resource URLs.
 enum ESheepCloudDiagnostics {
     private static let logger = Logger(subsystem: "com.sheepfarm.cloud", category: "sync-performance")
+    enum SyncStep: String {
+        case identity, status, initialPull, reconciliation, attention, preflight, signing
+        case submit, receipt, finalPull, finish, history, lifecycle
+    }
+
+    static func recordSyncFailure(_ error: Error, step: SyncStep) {
+        guard !(error is CancellationError) else { return }
+        let failure = ESheepCloudSyncFailure.classify(error)
+        let underlying = error as NSError
+        let networkCode = underlying.domain == NSURLErrorDomain ? underlying.code : 0
+        // Never interpolate the error description, response body or request URL.
+        logger.error("sync_step=\(step.rawValue, privacy: .public) kind=\(failure.kind.rawValue, privacy: .public) http=\(failure.statusCode ?? 0) url_error=\(networkCode)")
+    }
+
     struct Phase: Sendable {
         let name: String
         private let start = ContinuousClock.now

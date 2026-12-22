@@ -163,11 +163,12 @@ struct ESheepCloudCheckpointModelAdapter {
     ) {
         name = String(describing: model)
         self.disposition = disposition
-        fieldNames = Set(fields.map(\.name))
+        let expectedFields = Set(fields.map(\.name))
+        fieldNames = expectedFields
         let modelName = String(describing: model)
         validateSchema = {
             let actual = Set(Schema([M.self]).entities.flatMap { $0.properties.map(\.name) })
-            guard actual == Set(fields.map(\.name)) else {
+            guard actual == expectedFields else {
                 throw ESheepCloudCheckpointError.schemaCoverage(modelName)
             }
         }
@@ -191,14 +192,17 @@ struct ESheepCloudCheckpointModelAdapter {
             return try context.fetch(FetchDescriptor<M>()).filter { value in
                 farmID.map { value[keyPath: $0] == requestedFarm }
                     ?? (value[keyPath: recordID] == requestedFarm)
-            }.sorted { $0[keyPath: recordID].uuidString < $1[keyPath: recordID].uuidString }
-                .map(encodeRecord)
+            }
+            // Read each SwiftData ID once, preserving the canonical UUID text order.
+            .map { ($0[keyPath: recordID].uuidString, $0) }
+            .sorted { $0.0 < $1.0 }
+            .map { try encodeRecord($0.1) }
         }
         insertRow = { row, requestedFarm, context in
             var values = row.values
             for name in additiveNullableFields where values[name] == nil { values[name] = .null }
             guard disposition == .transfer, row.model == modelName,
-                  Set(values.keys) == Set(fields.map(\.name)) else {
+                  values.count == expectedFields.count, values.keys.allSatisfy(expectedFields.contains) else {
                 throw ESheepCloudCheckpointError.malformedRecord
             }
             // Fill a new, unattached backing object before constructing the

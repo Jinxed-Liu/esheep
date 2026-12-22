@@ -32,6 +32,40 @@ private actor ESheepCloudCheckpointReceiveCycles {
     }
 }
 
+/// Bound both active requests and compressed bytes awaiting ordered import.
+/// A slow early chunk need not leave every other network slot idle.
+struct CheckpointDownloadWindow {
+    private let sizes: [Int]
+    private var next: Int
+    private var first: Int
+    private var outstanding = 0
+    private var reserved = 0
+
+    init(sizes: [Int], startingAt index: Int) {
+        self.sizes = sizes
+        first = index
+        next = index
+    }
+
+    mutating func reserve() -> Int? {
+        guard next < sizes.count, outstanding < 6, next - first < 12 else { return nil }
+        let size = sizes[next]
+        // Always allow one validated chunk, including an 8 MiB legacy block.
+        guard next == first || reserved + size <= 5 * 1_024 * 1_024 else { return nil }
+        reserved += size
+        outstanding += 1
+        defer { next += 1 }
+        return next
+    }
+
+    mutating func completed() { outstanding -= 1 }
+
+    mutating func imported() {
+        reserved -= sizes[first]
+        first += 1
+    }
+}
+
 actor ESheepCloudCheckpointReceiver {
     private let container: ModelContainer
     private let installedProgress: @Sendable (ESheepCloudInstalledFarmProgress) async -> Void
@@ -132,23 +166,25 @@ actor ESheepCloudCheckpointReceiver {
                          importedCount: imported, retryCount: 0)
             let links = CheckpointDownloadLinks(initialTicket.downloads)
             try await withThrowingTaskGroup(of: (Int, Data).self) { group in
-                var nextDownload = imported
+                var window = CheckpointDownloadWindow(
+                    sizes: manifest.chunks.map(\.compressedBytes), startingAt: imported)
                 var nextImport = imported
                 var ready: [Int: Data] = [:]
-                func enqueue() {
-                    guard nextDownload < manifest.chunks.count else { return }
-                    let descriptor = manifest.chunks[nextDownload]
-                    nextDownload += 1
-                    group.addTask {
-                        let data = try await self.receiveChunk(descriptor, links: links,
-                            manifest: manifest, directory: directory)
-                        return (descriptor.index, data)
+                func fillWindow() throws {
+                    try Task.checkCancellation()
+                    while let index = window.reserve() {
+                        let descriptor = manifest.chunks[index]
+                        group.addTask {
+                            let data = try await self.receiveChunk(descriptor, links: links,
+                                manifest: manifest, directory: directory)
+                            return (descriptor.index, data)
+                        }
                     }
                 }
-                // Keep an ordered, bounded window. At most six chunks can
-                // be in flight or waiting for an earlier index to import.
-                for _ in 0..<min(6, manifest.chunks.count - imported) { enqueue() }
+                try fillWindow()
                 while let (index, data) = try await group.next() {
+                    window.completed()
+                    try fillWindow()
                     ready[index] = data
                     received += data.count
                     // Ordered arrivals save bytes and verified index together below.
@@ -158,14 +194,14 @@ actor ESheepCloudCheckpointReceiver {
                     }
                     while let compressed = ready.removeValue(forKey: nextImport) {
                         try Task.checkCancellation()
-                        // Start the next transfer while this chunk is imported.
-                        enqueue()
                         let phase = ESheepCloudDiagnostics.Phase("checkpoint-import")
                         try await importer.importChunk(compressed, index: nextImport)
                         phase.end(items: manifest.chunks[nextImport].recordCount)
                         try progress(sessionID: sessionID, state: .receiving,
                             received: Int64(received), importedCount: nextImport + 1)
                         nextImport += 1
+                        window.imported()
+                        try fillWindow()
                     }
                 }
             }
@@ -177,7 +213,7 @@ actor ESheepCloudCheckpointReceiver {
                 try Task.checkCancellation()
                 let after = try await importer.currentHead()
                 let page = try await gateway.pullInitialSyncEvents(farmID: seed.id, farmGeneration: manifest.farmGeneration,
-                                                                  after: after, limit: 100) { attempt in
+                                                                  after: after, limit: 256) { attempt in
                     try self.progress(sessionID: sessionID, state: .applyingRecentChanges,
                                             head: after, retryCount: attempt)
                 }
