@@ -125,6 +125,13 @@ final class FarmSearchUITests: XCTestCase {
         let search = app.searchFields.firstMatch
         let navigation = app.navigationBars.firstMatch
         var topChrome = navigation.exists ? navigation.frame.maxY : app.frame.minY
+        // With bottom search there may be no navigation bar above the list.
+        if !navigation.exists {
+            let status = XCUIApplication(bundleIdentifier: "com.apple.springboard").statusBars.firstMatch
+            if status.exists && status.frame.intersects(app.frame) && status.frame.maxY < app.frame.midY {
+                topChrome = max(topChrome, status.frame.maxY)
+            }
+        }
         if search.exists && search.frame.midY < app.frame.midY {
             topChrome = max(topChrome, search.frame.maxY)
         }

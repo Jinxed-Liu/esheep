@@ -3,6 +3,39 @@ import XCTest
 @testable import eSheepNext
 
 final class CheckpointDownloadTests: XCTestCase {
+    func testWindowRefillsBehindSlowFirstChunkWithoutUnboundedBuffering() {
+        var window = CheckpointDownloadWindow(sizes: Array(repeating: 256_000, count: 20), startingAt: 2)
+        for index in 2..<8 { XCTAssertEqual(window.reserve(), index) }
+        XCTAssertNil(window.reserve())
+        for index in 8..<14 {
+            window.completed()
+            XCTAssertEqual(window.reserve(), index)
+        }
+        window.completed()
+        XCTAssertNil(window.reserve())
+        window.imported()
+        XCTAssertEqual(window.reserve(), 14)
+    }
+
+    func testWindowBoundsBytesAndCanResumeWithLargeLegacyChunk() {
+        let mib = 1_024 * 1_024
+        var window = CheckpointDownloadWindow(sizes: [1, 4*mib, mib, 8*mib, 1], startingAt: 1)
+        XCTAssertEqual(window.reserve(), 1)
+        XCTAssertEqual(window.reserve(), 2)
+        window.completed()
+        window.completed()
+        XCTAssertNil(window.reserve())
+        window.imported()
+        XCTAssertNil(window.reserve())
+        window.imported()
+        XCTAssertEqual(window.reserve(), 3)
+        XCTAssertNil(window.reserve())
+        window.completed()
+        window.imported()
+        XCTAssertEqual(window.reserve(), 4)
+        XCTAssertNil(window.reserve())
+    }
+
     func testOnlyImmediateIdleSyncCanOmitTheDuplicatePull() {
         func snapshot(cursor: Int64 = 5, head: Int64 = 5, pending: Int = 0, photos: Int = 0) -> ESheepCloudLocalCycleSnapshot {
             .init(farmGeneration: 1, lastAppliedEventSequence: cursor, cloudHead: head, readyCommands: [],
